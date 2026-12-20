@@ -37,7 +37,9 @@ test("a change confined to the crate's suites or benchmarks selects only them", 
 });
 
 test("the release target's files select only their own project", () => {
-  for (const file of ["release-targets.toml", "scripts/release-probe.sh"]) {
+  const declaration = "release-targets.toml";
+  const [, probe] = readFileSync(join(root, declaration), "utf8").match(/^probe = "(.+)"/m);
+  for (const file of [declaration, probe]) {
     assert.deepEqual(affectedBy([file]), ["release-target"], file);
   }
   assert.deepEqual(affectedBy(["tests/release_probe.rs"]), ["coverage", "release-target", "screencomp"]);

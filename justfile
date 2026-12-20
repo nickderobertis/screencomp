@@ -445,11 +445,15 @@ _lint-visual-docs: _ensure-actionlint
 _lint-visual-docs:
     @echo "_lint-visual-docs: actionlint and shellcheck run on Linux (the Linux check leg and the workflows job)"
 
-# The release probe, which onevcs runs on a Linux or macOS host.
+# The probe release-targets.toml declares, which onevcs runs on a Linux or macOS host.
 [linux]
 _lint-release-target:
-    @command -v shellcheck >/dev/null 2>&1 || { echo "shellcheck is not installed: https://github.com/koalaman/shellcheck#installing" >&2; exit 1; }
-    shellcheck scripts/release-probe.sh
+    #!/usr/bin/env bash
+    set -euo pipefail
+    command -v shellcheck >/dev/null 2>&1 || { echo "shellcheck is not installed: https://github.com/koalaman/shellcheck#installing" >&2; exit 1; }
+    probe="$(sed -nE 's/^probe = "(.+)"$/\1/p' release-targets.toml)"
+    [ -n "$probe" ] || { echo "release-targets.toml declares no probe; ACTION: add a top-level 'probe = \"<path>\"' line" >&2; exit 1; }
+    shellcheck "$probe"
 
 [macos]
 [windows]

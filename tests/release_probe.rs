@@ -123,6 +123,20 @@ fn the_declared_target_answers_the_newest_release_tag() {
 }
 
 #[test]
+fn the_gate_reruns_this_suite_when_the_declared_probe_changes() {
+    let project = std::fs::read_to_string(root().join("tools/release-target/project.json"))
+        .expect("the release-target project is defined");
+    let project: serde_json::Value = serde_json::from_str(&project).expect("it is JSON");
+    let probe = declaration()["probe"].as_str().unwrap().to_owned();
+    let inputs = project["namedInputs"]["default"].as_array().unwrap();
+    let wanted = format!("{{workspaceRoot}}/{probe}");
+    assert!(
+        inputs.iter().any(|input| *input == wanted.as_str()),
+        "tools/release-target/project.json does not list {wanted}: {inputs:?}"
+    );
+}
+
+#[test]
 fn no_release_tag_is_answered_as_no_release_yet() {
     let out = probe("release:screencomp", &["v0"]);
     assert!(out.status.success(), "{out:?}");
