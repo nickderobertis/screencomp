@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.2](https://github.com/nickderobertis/screencomp/compare/v0.5.1...v0.5.2) - 2026-12-20
+
+### Added
+
+- *(visual-docs)* record GitHub usage in the reusable workflow jobs that call gh with a personal token ([#141](https://github.com/nickderobertis/screencomp/pull/141))
+
 ## [0.5.1](https://github.com/nickderobertis/screencomp/compare/v0.5.0...v0.5.1) - 2026-11-09
 
 ### Fixed
