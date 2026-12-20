@@ -403,8 +403,7 @@ jobs:
       pull-requests: write # post the diff comment
     steps:
       # No test here: each run would spend the account's token on a real runner. onevcs's
-      # actions/github-usage/test/action.test.mjs at this pin proves the recording; a run-once
-      # execution of its entry points, quoted in the dispatch report, proves the adoption.
+      # actions/github-usage/test/action.test.mjs at this pin proves the recording.
       - uses: nickderobertis/onevcs/actions/github-usage@b13c214d742bb7040efa7a6bafe3f01710ea5c82 # v0.76.1
 
       - uses: actions/checkout@v4
@@ -471,8 +470,7 @@ jobs:
     # grants) it fails the run on an errored build, without it it warns.
     steps:
       # No test here: each run would spend the account's token on a real runner. onevcs's
-      # actions/github-usage/test/action.test.mjs at this pin proves the recording; a run-once
-      # execution of its entry points, quoted in the dispatch report, proves the adoption.
+      # actions/github-usage/test/action.test.mjs at this pin proves the recording.
       - uses: nickderobertis/onevcs/actions/github-usage@b13c214d742bb7040efa7a6bafe3f01710ea5c82 # v0.76.1
 
       - uses: nickderobertis/screencomp/visual-docs-pages@v0
@@ -499,8 +497,7 @@ jobs:
       pull-requests: write # post the single combined comment
     steps:
       # No test here: each run would spend the account's token on a real runner. onevcs's
-      # actions/github-usage/test/action.test.mjs at this pin proves the recording; a run-once
-      # execution of its entry points, quoted in the dispatch report, proves the adoption.
+      # actions/github-usage/test/action.test.mjs at this pin proves the recording.
       - uses: nickderobertis/onevcs/actions/github-usage@b13c214d742bb7040efa7a6bafe3f01710ea5c82 # v0.76.1
 
       - uses: actions/checkout@v4
