@@ -32,6 +32,9 @@ test("a change under src/ selects the crate, its e2e suite and every dependent",
 
 test("a change confined to the crate's suites or benchmarks selects only them", () => {
   assert.deepEqual(affectedBy(["tests/integration.rs"]), ["coverage", "screencomp"]);
+  for (const file of ["release-targets.toml", "scripts/release-probe.sh"]) {
+    assert.deepEqual(affectedBy([file]), ["coverage", "screencomp"], file);
+  }
   assert.deepEqual(affectedBy(["tests/actions.rs"]), ["coverage", "screencomp", "visual-docs-actions"]);
   assert.deepEqual(affectedBy(["benches/commands.rs"]), ["screencomp-bench"]);
 });

@@ -8,6 +8,8 @@
   of those files belongs here, not in `integration.rs`: this binary is also the
   `visual-docs-actions` project's `test`, which is what reruns it when only an
   action changes.
+- `release_probe.rs` drives the probe `release-targets.toml` declares, as onevcs
+  runs it, against a local git repository standing in for GitHub.
 - The binary-spawning e2e suite is its own crate, `e2e/` (see its AGENTS.md);
   add an e2e case there for every user-visible change.
 - `common/mod.rs` is shared by these suites (`mod common;`) and by `e2e/` (via

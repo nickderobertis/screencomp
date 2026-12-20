@@ -102,8 +102,8 @@ than tracked as a badge. Lower it only with a documented reason here.
 - `src/domain/` — pure logic, no I/O.
 - `src/io/` — all filesystem access.
 - `src/config.rs` / `src/errors.rs` — config loading; typed errors + exit codes.
-- `tests/` — the crate's in-process suites: `integration.rs` and `actions.rs`
-  (the contract suite over the visual-docs surfaces).
+- `tests/` — the crate's in-process suites: `integration.rs`, `actions.rs` (the
+  contract suite over the visual-docs surfaces) and `release_probe.rs`.
 - `e2e/` — the `screencomp-e2e` workspace member: the binary-spawning suite.
 - `tools/` — Nx projects whose files live elsewhere, and the gate's tooling.
 
@@ -197,6 +197,8 @@ check`/`clippy` still cover `benches/` via `--all-targets` so it cannot rot, and
   check all`) runs on that PR in the `check (<os>)` jobs (`ci-tier.mjs` picks the
   tier; a red sweep fails those contexts); other PRs and pushes to main run the
   affected tier against an explicitly derived merge base.
+- `release-targets.toml` declares the GitHub Release as what consumers wait on.
+  Its target's `id` and `name` are their contract; never rename either alone.
 - Keep `release.yml`'s `test` job (it re-gates on `release: published`): a
   hand-cut GitHub Release is a supported fallback, and this job is its only gate.
 - The CLI ships through several surfaces that must stay consistent: release
