@@ -17,6 +17,15 @@ const scratch = (prefix) => {
   return mkdtempSync(join(parent, prefix));
 };
 
+// A fixture sits outside the repository, so it carries the repository's own tool
+// pins: without rust-toolchain.toml rustup builds it with the host's default
+// toolchain, whose target layout may not be the one pool slots hold.
+const pinTools = (cwd) => {
+  for (const file of [".tool-versions", "rust-toolchain.toml"]) {
+    writeFileSync(join(cwd, file), readFileSync(join(root, file)));
+  }
+};
+
 // Drive the published declaration's command and real pruner against isolated
 // Cargo output; neither Cargo nor the pruning boundary is replaced by a double.
 test("declared maintenance removes old superseded builds and keeps ordinary builds", {
@@ -28,7 +37,7 @@ test("declared maintenance removes old superseded builds and keeps ordinary buil
   });
   const succeeds = (result) => assert.equal(result.status, 0, result.stdout + result.stderr);
   try {
-    writeFileSync(join(cwd, ".tool-versions"), readFileSync(join(root, ".tool-versions")));
+    pinTools(cwd);
     mkdirSync(join(cwd, "src"));
     writeFileSync(join(cwd, "Cargo.toml"), '[package]\nname = "maintenance-journey"\nversion = "0.1.0"\nedition = "2021"\n');
     writeFileSync(join(cwd, "src/main.rs"), 'fn main() { println!("maintenance journey"); }\n');
@@ -85,7 +94,7 @@ test("declared maintenance removes old superseded builds and keeps ordinary buil
 const measure = (prepare, gateBuild, env = {}) => {
   const cwd = scratch("screencomp-measure-");
   try {
-    writeFileSync(join(cwd, ".tool-versions"), readFileSync(join(root, ".tool-versions")));
+    pinTools(cwd);
     mkdirSync(join(cwd, "src"));
     writeFileSync(join(cwd, "Cargo.toml"), '[package]\nname = "measure-journey"\nversion = "0.1.0"\nedition = "2021"\n');
     writeFileSync(join(cwd, "src/main.rs"), "fn main() {}\n");
