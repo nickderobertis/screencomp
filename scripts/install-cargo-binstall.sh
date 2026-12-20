@@ -33,7 +33,15 @@ trap 'rm -rf "${work}"' EXIT
 bash scripts/download.sh "${base}/${asset}" "${work}/${asset}"
 if ! case "${asset}" in
   *.tgz) tar -xzf "${work}/${asset}" -C "${work}" ;;
-  *.zip) unzip -q "${work}/${asset}" -d "${work}" ;;
+  *.zip)
+    if command -v unzip >/dev/null 2>&1; then
+      unzip -q "${work}/${asset}" -d "${work}"
+    else
+      # Some Git for Windows versions ship no unzip. Windows' own tar.exe reads
+      # zip; Git Bash's `tar` is GNU tar, which does not.
+      "$(cygpath -S)/tar.exe" -xf "$(cygpath -w "${work}/${asset}")" -C "$(cygpath -w "${work}")"
+    fi
+    ;;
 esac; then
   echo "could not extract ${asset}. ACTION: fix the extraction error above, then rerun 'just bootstrap'" >&2
   exit 1

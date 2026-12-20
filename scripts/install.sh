@@ -179,8 +179,14 @@ extract() {
     case "$_archive" in
         *.tar.gz) tar -xzf "$_archive" -C "$_dest" ;;
         *.zip)
-            have unzip || err "need 'unzip' to extract $_archive"
-            unzip -q "$_archive" -d "$_dest" ;;
+            if have unzip; then
+                unzip -q "$_archive" -d "$_dest"
+            else
+                # Some Git for Windows versions ship no unzip. Windows' own tar.exe
+                # reads zip; Git Bash's `tar` is GNU tar, which does not.
+                "$(cygpath -S)/tar.exe" -xf "$(cygpath -w "$_archive")" -C "$(cygpath -w "$_dest")" \
+                    || err "could not extract $_archive; fix the error above, or install 'unzip', then rerun"
+            fi ;;
         *) err "unknown archive type: $_archive" ;;
     esac
 }
