@@ -1,0 +1,36 @@
+{
+  "name": "release-target",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "//": "What consumers of this repository wait on: release-targets.toml, the probe it declares, and the suite that runs that probe (tests/release_probe.rs, also part of the crate's own suites). onevcs finds the declaration at the repository root and the probe through it, so both are attached here through inputs.",
+  "projectType": "application",
+  "tags": ["type:workspace", "lang:shell"],
+  "namedInputs": {
+    "default": [
+      "{projectRoot}/**/*",
+      "{workspaceRoot}/release-targets.toml",
+      "{workspaceRoot}/scripts/release-probe.sh",
+      "sharedGlobals"
+    ]
+  },
+  "targets": {
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": {
+        "commands": [
+          "node tools/workspace/check-project-boundaries.mjs release-target",
+          "just _lint-release-target"
+        ],
+        "parallel": false
+      },
+      "inputs": ["default", "boundaries"]
+    },
+    "test": {
+      "command": "just _release-target-test",
+      "inputs": [
+        "default",
+        "{workspaceRoot}/tests/release_probe.rs",
+        "{workspaceRoot}/tests/common/**/*"
+      ]
+    }
+  }
+}

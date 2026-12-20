@@ -368,7 +368,15 @@ runs:
           mkdir -p "${bindir}"
           case "${ext}" in
             tar.gz) tar -xzf "${work}/${asset}" -C "${bindir}" ;;
-            zip) unzip -q "${work}/${asset}" -d "${bindir}" ;;
+            zip)
+              if command -v unzip >/dev/null 2>&1; then
+                unzip -q "${work}/${asset}" -d "${bindir}"
+              else
+                # Some Git for Windows versions ship no unzip. Windows' own tar.exe
+                # reads zip; Git Bash's `tar` is GNU tar, which does not.
+                "$(cygpath -S)/tar.exe" -xf "$(cygpath -w "${work}/${asset}")" -C "$(cygpath -w "${bindir}")"
+              fi
+              ;;
           esac
           chmod +x "${bindir}/screencomp" 2>/dev/null || true
           echo "${bindir}" >>"${GITHUB_PATH}"

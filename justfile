@@ -445,6 +445,33 @@ _lint-visual-docs: _ensure-actionlint
 _lint-visual-docs:
     @echo "_lint-visual-docs: actionlint and shellcheck run on Linux (the Linux check leg and the workflows job)"
 
+# The probe release-targets.toml declares, which onevcs runs on a Linux or macOS host.
+[linux]
+_lint-release-target:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    command -v shellcheck >/dev/null 2>&1 || { echo "shellcheck is not installed: https://github.com/koalaman/shellcheck#installing" >&2; exit 1; }
+    probe="$(sed -nE 's/^probe = "(.+)"$/\1/p' release-targets.toml)"
+    [ -n "$probe" ] || { echo "release-targets.toml declares no probe; ACTION: add a top-level 'probe = \"<path>\"' line" >&2; exit 1; }
+    shellcheck "$probe"
+
+[macos]
+[windows]
+_lint-release-target:
+    @echo "_lint-release-target: shellcheck runs on Linux (the Linux check leg)"
+
+# A change to the probe alone does not select the crate's `lint`, so clippy denies
+# this suite's compiler warnings here, reusing that lint's artifacts.
+[linux]
+[macos]
+_release-target-test:
+    cargo clippy --locked -p screencomp --all-features --test release_probe -- -D warnings
+    cargo nextest run --locked -p screencomp --test release_probe
+
+[windows]
+_release-target-test:
+    @echo "_release-target-test: the probe is a POSIX script; its suite runs on the Linux and macOS legs"
+
 # hadolint, as the docker-image project's `lint` runs it; Linux-only like
 # `_lint-visual-docs`. `just lint-docker` runs it unconditionally.
 [linux]

@@ -1,0 +1,17 @@
+# What a consumer of this repository can wait on. The schema is onevcs's
+# docs/contract.md, "The producer declaration"; `onevcs release declaration .` reads it.
+#
+# The id and the name are a contract: consumers wait on this target by its name, so
+# renaming either is a change to them. The probe reads `v*` tags over git, which spends
+# no GitHub API quota; release-plz cuts the tag and the Release in one step. release.yml
+# attaches the archives to that Release minutes later, so an answer does not promise them.
+
+schema_version = 3
+probe = "scripts/release-probe.sh"
+
+[[target]]
+id = "release:screencomp"
+name = "github-release"
+what = "The `vX.Y.Z` GitHub Release, as the tag a caller pins the reusable workflow and the composite actions to."
+published_by = ".github/workflows/release-plz.yml — the release-plz job's `release-plz release` step, at Cargo.toml's [package] version."
+manifest = "Cargo.toml"

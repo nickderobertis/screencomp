@@ -36,6 +36,15 @@ test("a change confined to the crate's suites or benchmarks selects only them", 
   assert.deepEqual(affectedBy(["benches/commands.rs"]), ["screencomp-bench"]);
 });
 
+test("the release target's files select only their own project", () => {
+  const declaration = "release-targets.toml";
+  const [, probe] = readFileSync(join(root, declaration), "utf8").match(/^probe = "(.+)"/m);
+  for (const file of [declaration, probe]) {
+    assert.deepEqual(affectedBy([file]), ["release-target"], file);
+  }
+  assert.deepEqual(affectedBy(["tests/release_probe.rs"]), ["coverage", "release-target", "screencomp"]);
+});
+
 test("action changes select their owner, with the reusable workflow also selecting its graph proof", () => {
   for (const file of [
     "action.yml",

@@ -45,6 +45,10 @@ jobs:
       # verify-demo waits for THAT run rather than reading a stale prior one.
       sha: ${{ steps.sync.outputs.sha }}
     steps:
+      # No test here: each run would spend the account's token on a real runner. onevcs's
+      # actions/github-usage/test/action.test.mjs at this pin proves the recording.
+      - uses: nickderobertis/onevcs/actions/github-usage@b13c214d742bb7040efa7a6bafe3f01710ea5c82 # v0.76.1
+
       - uses: actions/checkout@v4
 
       # Install the SAME released CLI the demo's `@v0` workflow resolves to, so the
@@ -238,6 +242,10 @@ jobs:
     if: ${{ always() && github.repository == 'nickderobertis/screencomp' }}
     runs-on: ubuntu-latest
     steps:
+      # No test here: each run would spend the account's token on a real runner. onevcs's
+      # actions/github-usage/test/action.test.mjs at this pin proves the recording.
+      - uses: nickderobertis/onevcs/actions/github-usage@b13c214d742bb7040efa7a6bafe3f01710ea5c82 # v0.76.1
+
       - name: Mirror screencomp-demo pipeline health
         env:
           GH_TOKEN: ${{ secrets.SCREENCOMP_DEMO_PAT }}

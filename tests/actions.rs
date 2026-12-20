@@ -4268,6 +4268,224 @@ mod install_action {
         assert_lookup_refused("awk stand-in", &run, "could not be parsed (awk exit 2)");
     }
 
+    /// The three scripts that unpack a Windows zip, on a host standing in for a
+    /// Git Bash that ships no `unzip` (actions/runner-images#15504). Windows' real
+    /// `tar.exe` runs in `binstall_on_windows` and the release packaging suite.
+    #[cfg(target_os = "linux")]
+    mod windows_zip_without_unzip {
+        use super::*;
+
+        const INSTALLED: &str = "tool ran after extraction";
+
+        #[derive(Clone, Copy, Debug)]
+        enum Site {
+            InstallScript,
+            InstallAction,
+            BinstallBootstrap,
+        }
+
+        const SITES: [Site; 3] = [
+            Site::InstallScript,
+            Site::InstallAction,
+            Site::BinstallBootstrap,
+        ];
+
+        struct Run {
+            success: bool,
+            stdout: String,
+            stderr: String,
+            work: TempDir,
+        }
+
+        impl Run {
+            fn output(&self) -> String {
+                format!("stdout:\n{}\nstderr:\n{}", self.stdout, self.stderr)
+            }
+        }
+
+        fn write_executable(path: &Path, script: &str) {
+            std::fs::write(path, script).unwrap();
+            let status = command("chmod").arg("+x").arg(path).status().unwrap();
+            assert!(status.success());
+        }
+
+        /// What the release serves. Windows runs `tool` as `tool.exe`, which this
+        /// host does not, so the archive holds each tool under the name run here.
+        fn archive_of_tools(work: &Path) -> Vec<u8> {
+            let files = work.join("files");
+            std::fs::create_dir(&files).unwrap();
+            let tools = ["screencomp", "screencomp.exe", "cargo-binstall"];
+            for tool in tools {
+                let script = format!("#!/bin/sh\necho '{INSTALLED}'\n");
+                write_executable(&files.join(tool), &script);
+            }
+            let archive = work.join("served");
+            let status = command("tar")
+                .arg("-cf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&files)
+                .args(tools)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            std::fs::read(archive).unwrap()
+        }
+
+        fn serve_release(body: Vec<u8>) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    let request = read_request(&mut stream);
+                    let path = request.split_whitespace().nth(1).unwrap_or("");
+                    let file = path.rsplit('/').next().unwrap();
+                    if let Some(stem) = file.strip_suffix(".sha256") {
+                        let digest = Sha256::digest(&body);
+                        let line = format!("{digest:x}  {stem}.zip\n");
+                        respond(&mut stream, 200, line.as_bytes());
+                    } else if file.ends_with("-x86_64-pc-windows-msvc.zip") {
+                        respond(&mut stream, 200, &body);
+                    } else {
+                        respond(&mut stream, 404, b"unexpected path");
+                    }
+                }
+            });
+            url
+        }
+
+        /// This host's PATH without `unzip`, under a Windows `uname` and `cygpath`.
+        fn windows_path(work: &Path, tar_exe: &str) -> PathBuf {
+            let bin = work.join("bin");
+            let system32 = work.join("System32");
+            std::fs::create_dir(&bin).unwrap();
+            std::fs::create_dir(&system32).unwrap();
+            write_executable(
+                &bin.join("uname"),
+                "#!/bin/sh\n[ \"$1\" = -m ] && echo x86_64 || echo MINGW64_NT-10.0-26100\n",
+            );
+            write_executable(
+                &bin.join("cygpath"),
+                &format!(
+                    "#!/bin/sh\ncase \"$1\" in\n-S) echo '{}' ;;\n-w) printf 'C:%s\\n' \"$2\" | tr / '\\\\' ;;\n*) exit 1 ;;\nesac\n",
+                    path_str(&system32)
+                ),
+            );
+            write_executable(&system32.join("tar.exe"), tar_exe);
+            let path = std::env::var_os("PATH").unwrap();
+            for dir in std::env::split_paths(&path) {
+                for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                    if entry.file_name() != "unzip" {
+                        // The first directory on the PATH to name a tool wins.
+                        let _ =
+                            std::os::unix::fs::symlink(entry.path(), bin.join(entry.file_name()));
+                    }
+                }
+            }
+            bin
+        }
+
+        fn run_site(site: Site, tar_exe: &str) -> Run {
+            let work = TempDir::new().unwrap();
+            let url = serve_release(archive_of_tools(work.path()));
+            let mut cmd = command("bash");
+            match site {
+                Site::InstallScript => {
+                    cmd.args(["scripts/install.sh", "--version", TAG, "--to"])
+                        .arg(work.path().join("installed"))
+                        .env("SCREENCOMP_INSTALL_GITHUB_URL", &url);
+                }
+                Site::InstallAction => {
+                    let script = action_step_script(&repo_file("action.yml"), "Install screencomp");
+                    cmd.arg("-c")
+                        .arg(script)
+                        .env("SCREENCOMP_VERSION", TAG)
+                        .env("SCREENCOMP_METHOD", "download")
+                        .env("SCREENCOMP_REPO", "owner/repo")
+                        .env("SCREENCOMP_ACTION_PATH", env!("CARGO_MANIFEST_DIR"))
+                        .env("GH_TOKEN", "test-token")
+                        .env("RUNNER_TEMP", work.path())
+                        .env("GITHUB_PATH", work.path().join("github-path"))
+                        .env("SCREENCOMP_INSTALL_GITHUB_URL", &url);
+                }
+                Site::BinstallBootstrap => {
+                    cmd.arg("scripts/install-cargo-binstall.sh")
+                        .env("SCREENCOMP_BINSTALL_RELEASE_URL", &url);
+                }
+            }
+            cmd.current_dir(env!("CARGO_MANIFEST_DIR"))
+                .env("PATH", windows_path(work.path(), tar_exe));
+            let stdout_path = work.path().join("stdout");
+            let stderr_path = work.path().join("stderr");
+            let (status, _) = run_to_deadline(cmd, &stdout_path, &stderr_path);
+            Run {
+                success: status.success(),
+                stdout: std::fs::read_to_string(stdout_path).unwrap(),
+                stderr: std::fs::read_to_string(stderr_path).unwrap(),
+                work,
+            }
+        }
+
+        #[test]
+        fn the_system_tar_extracts_the_archive_and_the_tool_runs() {
+            // Takes Windows paths only, as tar.exe does.
+            let tar_exe = r#"#!/bin/sh
+[ "$1" = -xf ] && [ "$3" = -C ] || exit 2
+case "$2$4" in C:*C:*) ;; *) echo "not Windows paths: $2 $4" >&2; exit 2 ;; esac
+unix() { printf '%s\n' "${1#C:}" | tr '\\' /; }
+exec tar -xf "$(unix "$2")" -C "$(unix "$4")"
+"#;
+            for site in SITES {
+                let run = run_site(site, tar_exe);
+                assert!(run.success, "{site:?}: {}", run.output());
+                let ran = match site {
+                    Site::InstallScript => {
+                        let installed = run.work.path().join("installed/screencomp.exe");
+                        let output = command(installed).output().unwrap();
+                        String::from_utf8(output.stdout).unwrap()
+                    }
+                    Site::InstallAction | Site::BinstallBootstrap => run.stdout.clone(),
+                };
+                assert!(ran.contains(INSTALLED), "{site:?}: {}", run.output());
+            }
+        }
+
+        #[test]
+        fn a_failing_system_tar_stops_the_install_with_its_error() {
+            let tar_exe = "#!/bin/sh\necho 'tar.exe: damaged archive' >&2\nexit 1\n";
+            for site in SITES {
+                let run = run_site(site, tar_exe);
+                assert!(!run.success, "{site:?}: {}", run.output());
+                assert!(
+                    run.stderr.contains("tar.exe: damaged archive"),
+                    "{site:?}: {}",
+                    run.output()
+                );
+                assert!(!run.stdout.contains(INSTALLED), "{site:?}");
+                match site {
+                    Site::InstallScript => {
+                        assert!(
+                            run.stderr.contains("or install 'unzip'"),
+                            "{}",
+                            run.output()
+                        );
+                        assert!(!run.work.path().join("installed").exists());
+                    }
+                    Site::InstallAction => {
+                        assert!(!run.work.path().join("github-path").exists());
+                    }
+                    Site::BinstallBootstrap => {
+                        assert!(
+                            run.stderr.contains("could not extract cargo-binstall-"),
+                            "{}",
+                            run.output()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// the repository's download scripts, invoked from the repository
     /// root exactly as the workflows and recipes invoke them.
     mod repo_tooling {
