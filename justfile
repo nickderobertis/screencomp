@@ -456,9 +456,12 @@ _lint-release-target:
 _lint-release-target:
     @echo "_lint-release-target: shellcheck runs on Linux (the Linux check leg)"
 
+# A change to the probe alone does not select the crate's `lint`, so clippy denies
+# this suite's compiler warnings here, reusing that lint's artifacts.
 [linux]
 [macos]
 _release-target-test:
+    cargo clippy --locked -p screencomp --all-features --test release_probe -- -D warnings
     cargo nextest run --locked -p screencomp --test release_probe
 
 [windows]
