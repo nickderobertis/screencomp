@@ -32,11 +32,15 @@ test("a change under src/ selects the crate, its e2e suite and every dependent",
 
 test("a change confined to the crate's suites or benchmarks selects only them", () => {
   assert.deepEqual(affectedBy(["tests/integration.rs"]), ["coverage", "screencomp"]);
-  for (const file of ["release-targets.toml", "scripts/release-probe.sh"]) {
-    assert.deepEqual(affectedBy([file]), ["coverage", "screencomp"], file);
-  }
   assert.deepEqual(affectedBy(["tests/actions.rs"]), ["coverage", "screencomp", "visual-docs-actions"]);
   assert.deepEqual(affectedBy(["benches/commands.rs"]), ["screencomp-bench"]);
+});
+
+test("the release target's files select only their own project", () => {
+  for (const file of ["release-targets.toml", "scripts/release-probe.sh"]) {
+    assert.deepEqual(affectedBy([file]), ["release-target"], file);
+  }
+  assert.deepEqual(affectedBy(["tests/release_probe.rs"]), ["coverage", "release-target", "screencomp"]);
 });
 
 test("action changes select their owner, with the reusable workflow also selecting its graph proof", () => {

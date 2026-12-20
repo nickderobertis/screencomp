@@ -5,6 +5,7 @@
 //! and offline.
 #![cfg(unix)]
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -62,18 +63,23 @@ fn probe(id: &str, tags: &[&str]) -> Output {
         // Annotated, so the repository also advertises each tag's peeled `^{}` ref.
         git(home.path(), repository.path(), &["tag", "-m", tag, tag]);
     }
-    run_probe(home.path(), id)
+    run_probe(home.path(), &[id])
 }
 
-fn run_probe(home: &Path, id: &str) -> Output {
+fn run_probe(home: &Path, args: &[&str]) -> Output {
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    run_probe_on(&path, home, args)
+}
+
+fn run_probe_on(path: &OsStr, home: &Path, args: &[&str]) -> Output {
     let declared = declaration();
     let script = declared["probe"].as_str().expect("a probe is declared");
     command(root().join(script))
         .current_dir(root())
         .env_clear()
-        .env("PATH", std::env::var_os("PATH").expect("PATH is set"))
+        .env("PATH", path)
         .env("HOME", home)
-        .arg(id)
+        .args(args)
         .output()
         .expect("the declared probe is executable")
 }
@@ -134,6 +140,31 @@ fn an_unreadable_repository_is_not_answered() {
     // Never an empty answer, which would read as "nothing is released yet".
     let gone = TempDir::new().unwrap().path().join("gone");
     let home = home_reading(&gone);
-    let out = run_probe(home.path(), "release:screencomp");
+    let out = run_probe(home.path(), &["release:screencomp"]);
     assert_not_answered(&out, "git could not read the tags");
+}
+
+#[test]
+fn anything_but_one_target_id_is_a_usage_error() {
+    let home = TempDir::new().unwrap();
+    for args in [&[][..], &["release:screencomp", "extra"]] {
+        let out = run_probe(home.path(), args);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert_not_answered(&out, "expected one target id");
+    }
+}
+
+#[test]
+fn a_host_that_cannot_pick_the_newest_tag_is_not_answered() {
+    let repository = TempDir::new().unwrap();
+    let home = home_reading(repository.path());
+    git(home.path(), repository.path(), &["init", "-q"]);
+    // A `sort` that fails, ahead of the host's own.
+    let broken = TempDir::new().unwrap();
+    std::os::unix::fs::symlink("/usr/bin/false", broken.path().join("sort")).unwrap();
+    let mut path = broken.path().as_os_str().to_owned();
+    path.push(":");
+    path.push(std::env::var_os("PATH").expect("PATH is set"));
+    let out = run_probe_on(&path, home.path(), &["release:screencomp"]);
+    assert_not_answered(&out, "could not pick the newest version");
 }

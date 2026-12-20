@@ -7,11 +7,7 @@
   "tags": ["type:suite", "lang:rust"],
   "implicitDependencies": ["screencomp-cli"],
   "namedInputs": {
-    "suites": [
-      "{workspaceRoot}/tests/**/*",
-      "{workspaceRoot}/release-targets.toml",
-      "{workspaceRoot}/scripts/release-probe.sh"
-    ]
+    "suites": ["{workspaceRoot}/tests/**/*"]
   },
   "targets": {
     "format": {

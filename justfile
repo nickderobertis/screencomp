@@ -445,6 +445,26 @@ _lint-visual-docs: _ensure-actionlint
 _lint-visual-docs:
     @echo "_lint-visual-docs: actionlint and shellcheck run on Linux (the Linux check leg and the workflows job)"
 
+# The release probe, which onevcs runs on a Linux or macOS host.
+[linux]
+_lint-release-target:
+    @command -v shellcheck >/dev/null 2>&1 || { echo "shellcheck is not installed: https://github.com/koalaman/shellcheck#installing" >&2; exit 1; }
+    shellcheck scripts/release-probe.sh
+
+[macos]
+[windows]
+_lint-release-target:
+    @echo "_lint-release-target: shellcheck runs on Linux (the Linux check leg)"
+
+[linux]
+[macos]
+_release-target-test:
+    cargo nextest run --locked -p screencomp --test release_probe
+
+[windows]
+_release-target-test:
+    @echo "_release-target-test: the probe is a POSIX script; its suite runs on the Linux and macOS legs"
+
 # hadolint, as the docker-image project's `lint` runs it; Linux-only like
 # `_lint-visual-docs`. `just lint-docker` runs it unconditionally.
 [linux]

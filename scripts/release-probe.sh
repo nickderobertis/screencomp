@@ -26,5 +26,9 @@ refs="$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "$REPOSITORY" 'refs/ta
   refuse "git could not read the tags of ${REPOSITORY}; its error is above" "check the network, then ask again"
 
 # Only `vX.Y.Z` is a release: `v0` is the floating major tag.
-sed -nE 's#^[0-9a-f]+[[:space:]]refs/tags/v((0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2})$#\1#p' <<<"$refs" |
-  sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1
+newest="$(
+  sed -nE 's#^[0-9a-f]+[[:space:]]refs/tags/v((0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2})$#\1#p' <<<"$refs" |
+    sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1
+)" || refuse "could not pick the newest version out of the tags; the error is above" \
+  "check that sed, sort and tail are on PATH, then ask again"
+[ -z "$newest" ] || printf '%s\n' "$newest"
