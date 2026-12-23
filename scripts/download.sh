@@ -4,7 +4,8 @@
 # Fetches to a temporary sibling and renames it into place, so nothing extracts
 # or runs a partial file. Transient failures (5xx, 408, 429, timeouts, dropped
 # connections) retry with capped exponential backoff; any other failure stops at
-# once. The root action.yml carries its own copy of this policy because it must
+# once. A 404 exits 4, any other failure 1, so a caller such as scripts/install.sh
+# can tell an asset that is not there (yet) from one it cannot reach. The root action.yml carries its own copy of this policy because it must
 # work wherever the action is consumed.
 #
 # SCREENCOMP_DOWNLOAD_BEARER_TOKEN, when set, is sent as an Authorization header
@@ -89,7 +90,7 @@ while :; do
       408 | 429 | 5??) transient=true ;;
       404)
         echo "download not found (HTTP 404): ${url}. ACTION: check the version and asset name in this URL" >&2
-        exit 1
+        exit 4
         ;;
     esac
   else

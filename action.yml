@@ -46,6 +46,12 @@ runs:
         attempt_timeout="${SCREENCOMP_INSTALL_ATTEMPT_TIMEOUT:-60}"
         retry_base_ms="${SCREENCOMP_INSTALL_RETRY_BASE_MS:-2000}"
         retry_cap_ms="${SCREENCOMP_INSTALL_RETRY_CAP_MS:-30000}"
+        # How long, in seconds from the start of the install, a release's
+        # archive and checksum may answer 404 before the install gives up on
+        # them. release.yml creates the release first and uploads its assets
+        # once every platform has built: its runs for v0.5.1 and v0.5.2 uploaded
+        # them 4m36s and 4m16s after publishing, so 600s is twice that window.
+        publish_wait="${SCREENCOMP_INSTALL_PUBLISH_WAIT:-600}"
 
         for base_url in "${github_url}" "${github_api_url}"; do
           case "${base_url}" in
@@ -64,14 +70,20 @@ runs:
         require_positive_integer SCREENCOMP_INSTALL_ATTEMPT_TIMEOUT "${attempt_timeout}"
         require_positive_integer SCREENCOMP_INSTALL_RETRY_BASE_MS "${retry_base_ms}"
         require_positive_integer SCREENCOMP_INSTALL_RETRY_CAP_MS "${retry_cap_ms}"
+        require_positive_integer SCREENCOMP_INSTALL_PUBLISH_WAIT "${publish_wait}"
 
         fetch() {
-          # fetch <description> <url> <destination> [bearer-token]
+          # fetch <description> <url> <destination> [bearer-token] [deadline version]
           # Retries transient failures (5xx, 408, 429, timeouts, dropped
           # connections) with capped exponential backoff, and stops at the first
           # permanent one. The token travels on stdin so it stays out of `ps`.
+          # Given a deadline (epoch seconds), a 404 means the asset of release
+          # <version> is not uploaded yet: it is retried until that deadline,
+          # without spending the attempt budget, then fails naming both.
           local description="$1" url="$2" dest="$3" token="${4:-}"
+          local deadline="${5:-}" version="${6:-}"
           local attempt=1 delay_ms="${retry_base_ms}" config="" status exit_code failure transient
+          local awaiting remaining reported=false
           if [[ "${token}" == *[[:cntrl:]]* ]]; then
             echo "${description} needs a token without control characters: ${url}" >&2
             return 1
@@ -97,13 +109,23 @@ runs:
             fi
             rm -f "${dest}"
             transient=false
+            awaiting=false
             if [ "${exit_code}" -eq 22 ]; then
               failure="HTTP ${status}"
               case "${status}" in
                 408 | 429 | 5??) transient=true ;;
                 404)
-                  echo "${description} not found (HTTP 404): ${url}" >&2
-                  return 1
+                  if [ -z "${deadline}" ]; then
+                    echo "${description} not found (HTTP 404): ${url}" >&2
+                    return 1
+                  fi
+                  remaining=$((deadline - $(date +%s)))
+                  if [ "${remaining}" -le 0 ]; then
+                    echo "${description} of release ${version} is still not found (HTTP 404) ${publish_wait}s after the install started; the release may never have uploaded it: ${url}. ACTION: check that release's assets, or pin 'version' to a release that has them" >&2
+                    return 1
+                  fi
+                  awaiting=true
+                  transient=true
                   ;;
               esac
             else
@@ -118,19 +140,31 @@ runs:
               echo "${description} failed (${failure}): ${url}" >&2
               return 1
             fi
-            if [ "${attempt}" -ge "${max_attempts}" ]; then
-              echo "${description} failed after ${attempt} attempts (last error: ${failure}): ${url}" >&2
-              return 1
-            fi
             if [ "${delay_ms}" -gt "${retry_cap_ms}" ]; then
               delay_ms="${retry_cap_ms}"
             fi
-            local delay
-            delay="$(printf '%d.%03d' "$((delay_ms / 1000))" "$((delay_ms % 1000))")"
-            echo "${description} failed (${failure}) on attempt ${attempt}/${max_attempts}; retrying in ${delay}s: ${url}" >&2
+            local delay sleep_ms="${delay_ms}"
+            if [ "${awaiting}" = true ]; then
+              # Never sleep past the deadline, so the last check falls on it.
+              if [ "${sleep_ms}" -gt $((remaining * 1000)) ]; then
+                sleep_ms=$((remaining * 1000))
+              fi
+              delay="$(printf '%d.%03d' "$((sleep_ms / 1000))" "$((sleep_ms % 1000))")"
+              if [ "${reported}" = false ]; then
+                echo "${description} of release ${version} is not uploaded yet (HTTP 404); polling it for up to ${remaining}s more: ${url}" >&2
+                reported=true
+              fi
+            else
+              if [ "${attempt}" -ge "${max_attempts}" ]; then
+                echo "${description} failed after ${attempt} attempts (last error: ${failure}): ${url}" >&2
+                return 1
+              fi
+              delay="$(printf '%d.%03d' "$((sleep_ms / 1000))" "$((sleep_ms % 1000))")"
+              echo "${description} failed (${failure}) on attempt ${attempt}/${max_attempts}; retrying in ${delay}s: ${url}" >&2
+              attempt=$((attempt + 1))
+            fi
             sleep "${delay}"
             delay_ms=$((delay_ms * 2))
-            attempt=$((attempt + 1))
           done
         }
 
@@ -344,6 +378,9 @@ runs:
           fi
           local target="${arch_part}-${os_part}"
 
+          # One deadline, fixed now, bounds the wait for both release assets.
+          local deadline
+          deadline=$(($(date +%s) + publish_wait))
           local work; work="$(mktemp -d)"
           local tag="${SCREENCOMP_VERSION}"
           if [ "${tag}" = "latest" ]; then
@@ -357,8 +394,8 @@ runs:
           local sums="${stem}.sha256"
           local base="${github_url}/${SCREENCOMP_REPO}/releases/download/${tag}"
           echo "Installing screencomp ${tag} (${target})"
-          fetch "release archive ${asset}" "${base}/${asset}" "${work}/${asset}"
-          fetch "release checksum ${sums}" "${base}/${sums}" "${work}/${sums}"
+          fetch "release archive ${asset}" "${base}/${asset}" "${work}/${asset}" "" "${deadline}" "${tag}"
+          fetch "release checksum ${sums}" "${base}/${sums}" "${work}/${sums}" "" "${deadline}" "${tag}"
           if ! (cd "${work}" && verify_checksum "${sums}"); then
             echo "refusing to install: ${asset} does not match its published checksum ${sums}" >&2
             return 1
