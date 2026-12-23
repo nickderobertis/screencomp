@@ -150,7 +150,6 @@ runs:
                 sleep_ms=$((remaining * 1000))
               fi
               delay="$(printf '%d.%03d' "$((sleep_ms / 1000))" "$((sleep_ms % 1000))")"
-              # Reported once, not per poll.
               if [ "${reported}" = false ]; then
                 echo "${description} of release ${version} is not uploaded yet (HTTP 404); polling it for up to ${remaining}s more: ${url}" >&2
                 reported=true

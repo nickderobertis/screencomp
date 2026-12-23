@@ -163,7 +163,9 @@ download() {
     _url="$1"
     _out="$2"
     _rc=0
-    _errors="$(mktemp)" || return 1
+    # A sibling of the destination, which lives in the install's own temporary
+    # directory, so capturing diagnostics adds no failure path of its own.
+    _errors="${_out}.errors"
     if [ "$DL" = "external" ]; then
         SCREENCOMP_DOWNLOAD_BEARER_TOKEN="" bash "$DOWNLOADER" "$_url" "$_out" 2>"$_errors" || _rc=$?
     elif [ "$DL" = "curl" ]; then
