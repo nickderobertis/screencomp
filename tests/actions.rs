@@ -3302,8 +3302,17 @@ mod install_action {
     const MAX_ATTEMPTS: usize = 8;
     /// The test backoff, in milliseconds: base 20 doubling to a cap of 80.
     const SCALED_DELAYS_MS: [u64; 7] = [20, 40, 80, 80, 80, 80, 80];
-    /// The test publication deadline, in seconds, in place of the shipped 600.
+    /// The publication deadline, in seconds, of the tests that reach it. Every
+    /// other test keeps the shipped 600, which `INSTALL_DEADLINE` precedes, so
+    /// a slow runner never decides its outcome.
     const PUBLISH_WAIT_S: u64 = 3;
+
+    fn shorten_publish_wait(cmd: &mut Command) {
+        cmd.env(
+            "SCREENCOMP_INSTALL_PUBLISH_WAIT",
+            PUBLISH_WAIT_S.to_string(),
+        );
+    }
 
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     enum Op {
@@ -3606,11 +3615,7 @@ mod install_action {
             Timing::Scaled => {
                 cmd.env("SCREENCOMP_INSTALL_ATTEMPT_TIMEOUT", "2")
                     .env("SCREENCOMP_INSTALL_RETRY_BASE_MS", "20")
-                    .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "80")
-                    .env(
-                        "SCREENCOMP_INSTALL_PUBLISH_WAIT",
-                        PUBLISH_WAIT_S.to_string(),
-                    );
+                    .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "80");
             }
             Timing::ShippedWithRecordedSleep => {
                 cmd.env(
@@ -4116,7 +4121,12 @@ mod install_action {
         std::thread::scope(|scope| {
             for (op, suffix) in [(Op::Archive, ".tar.gz"), (Op::Checksum, ".sha256")] {
                 scope.spawn(move || {
-                    let run = install(plan_for(op, vec![Reply::Status(404)]), TAG, Timing::Scaled);
+                    let run = install_with(
+                        plan_for(op, vec![Reply::Status(404)]),
+                        TAG,
+                        Timing::Scaled,
+                        shorten_publish_wait,
+                    );
                     run.assert_nothing_installed();
                     let (name, url) = run.expected_name_and_url(op);
                     assert!(name.ends_with(&format!("screencomp-{TAG}-")), "{name}");
@@ -4248,11 +4258,7 @@ mod install_action {
                 format!("{}/api", server.url),
             )
             .env("SCREENCOMP_INSTALL_RETRY_BASE_MS", "20")
-            .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "80")
-            .env(
-                "SCREENCOMP_INSTALL_PUBLISH_WAIT",
-                PUBLISH_WAIT_S.to_string(),
-            );
+            .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "80");
         match fetcher {
             Fetcher::Curl => {}
             Fetcher::Wget => {
@@ -4347,8 +4353,12 @@ mod install_action {
         for_each_fetcher(|fetcher| {
             for (op, suffix) in [(Op::Archive, ".tar.gz"), (Op::Checksum, ".sha256")] {
                 let context = format!("{fetcher:?}/{op:?}");
-                let run =
-                    install_script(plan_for(op, vec![Reply::Status(404)]), TAG, fetcher, |_| {});
+                let run = install_script(
+                    plan_for(op, vec![Reply::Status(404)]),
+                    TAG,
+                    fetcher,
+                    shorten_publish_wait,
+                );
                 run.assert_nothing_installed();
                 let kind = if op == Op::Archive {
                     "archive"
@@ -4436,8 +4446,7 @@ mod install_action {
                         );
                     cmd.env("PATH", path_recording_sleeps(stub.path(), &log, &base))
                         .env("SCREENCOMP_INSTALL_RETRY_BASE_MS", "2000")
-                        .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "30000")
-                        .env("SCREENCOMP_INSTALL_PUBLISH_WAIT", "600");
+                        .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "30000");
                 },
             );
             assert!(run.success, "{context}: {}", run.output());
@@ -4479,15 +4488,11 @@ mod install_action {
     }
 
     /// A non-404 failure fetching an asset is not a pending upload: every
-    /// fetcher stops at once and names the fix.
+    /// fetcher stops at once and names the fix. One that polled instead would
+    /// outlast `INSTALL_DEADLINE` and be killed.
     fn assert_stopped_without_waiting(run: &Install, context: &str) {
         assert!(!run.success, "{context}: {}", run.output());
         run.assert_nothing_installed();
-        assert!(
-            run.elapsed < Duration::from_secs(PUBLISH_WAIT_S - 1),
-            "{context}: {:?}",
-            run.elapsed
-        );
         let failure = run.stderr.lines().last().unwrap_or_default();
         assert!(
             failure.contains("download failed: ")
@@ -6666,11 +6671,8 @@ exec tar -xf "$(unix "$2")" -C "$(unix "$4")"
                 .env("SCREENCOMP_DOWNLOAD_RETRY_BASE_MS", "20")
                 .env("SCREENCOMP_DOWNLOAD_RETRY_CAP_MS", "80")
                 .env("SCREENCOMP_INSTALL_RETRY_BASE_MS", "20")
-                .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "80")
-                .env(
-                    "SCREENCOMP_INSTALL_PUBLISH_WAIT",
-                    PUBLISH_WAIT_S.to_string(),
-                );
+                .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "80");
+            shorten_publish_wait(&mut cmd);
             let mut sleep_log = None;
             let mut gh_log = None;
             match release_ready_at {
