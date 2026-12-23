@@ -3613,18 +3613,10 @@ mod install_action {
                     );
             }
             Timing::ShippedWithRecordedSleep => {
-                let bin = work.path().join("bin");
-                std::fs::create_dir(&bin).unwrap();
-                let stub = bin.join("sleep");
-                std::fs::write(
-                    &stub,
-                    format!("#!/bin/sh\necho \"$1\" >>'{}'\n", path_str(&sleep_log)),
-                )
-                .unwrap();
-                let made_executable = command("chmod").arg("+x").arg(&stub).status().unwrap();
-                assert!(made_executable.success());
-                let path = std::env::var("PATH").unwrap();
-                cmd.env("PATH", format!("{}:{path}", path_str(&bin)));
+                cmd.env(
+                    "PATH",
+                    path_recording_sleeps(work.path(), &sleep_log, &std::env::var("PATH").unwrap()),
+                );
             }
         }
 
@@ -3649,6 +3641,27 @@ mod install_action {
             _work: work,
         }
     }
+
+    /// `path` with a `sleep` first on it that appends its argument to `log`
+    /// and returns at once, so the shipped backoff runs without waiting.
+    fn path_recording_sleeps(work: &Path, log: &Path, path: &str) -> String {
+        let bin = work.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let stub = bin.join("sleep");
+        std::fs::write(
+            &stub,
+            format!("#!/bin/sh\necho \"$1\" >>'{}'\n", path_str(log)),
+        )
+        .unwrap();
+        let made_executable = command("chmod").arg("+x").arg(&stub).status().unwrap();
+        assert!(made_executable.success());
+        format!("{}:{path}", path_str(&bin))
+    }
+
+    /// The shipped backoff for seven consecutive retries: 2s doubling to a 30s cap.
+    const SHIPPED_POLL_DELAYS: [&str; 7] = [
+        "2.000", "4.000", "8.000", "16.000", "30.000", "30.000", "30.000",
+    ];
 
     /// Run `cmd` with its output in the given files, killing it at the deadline.
     fn run_to_deadline(
@@ -3966,6 +3979,23 @@ mod install_action {
         assert!(run.stderr.contains("refusing to install"), "{}", run.stderr);
         assert_eq!(run.attempts(Op::Checksum).len(), 3);
         run.assert_nothing_installed();
+    }
+
+    #[test]
+    fn polling_a_not_yet_uploaded_asset_backs_off_exponentially_to_the_cap() {
+        let run = install(
+            plan_for(Op::Archive, not_uploaded_for(7, Reply::Valid)),
+            TAG,
+            Timing::ShippedWithRecordedSleep,
+        );
+        assert!(run.success, "{}", run.output());
+        let sleeps = run.sleeps.clone().unwrap_or_default();
+        assert_eq!(
+            sleeps.lines().collect::<Vec<_>>(),
+            SHIPPED_POLL_DELAYS,
+            "{}",
+            run.output()
+        );
     }
 
     /// `n` transient 503s, each after a 404.
@@ -4314,6 +4344,38 @@ mod install_action {
             "{}",
             run.stderr
         );
+    }
+
+    #[test]
+    fn install_sh_polls_a_not_yet_uploaded_asset_with_exponential_capped_backoff() {
+        for_each_fetcher(|fetcher| {
+            let context = format!("{fetcher:?}");
+            let stub = TempDir::new().unwrap();
+            let log = stub.path().join("sleeps");
+            let run = install_script(
+                plan_for(Op::Checksum, not_uploaded_for(7, Reply::Valid)),
+                TAG,
+                fetcher,
+                |cmd| {
+                    // Keep the wget run's curl-free PATH behind the stub.
+                    let base = cmd
+                        .get_envs()
+                        .find_map(|(key, value)| value.filter(|_| key == "PATH"))
+                        .map_or_else(
+                            || std::env::var("PATH").unwrap(),
+                            |value| value.to_str().unwrap().to_owned(),
+                        );
+                    cmd.env("PATH", path_recording_sleeps(stub.path(), &log, &base))
+                        .env("SCREENCOMP_INSTALL_RETRY_BASE_MS", "2000")
+                        .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "30000")
+                        .env("SCREENCOMP_INSTALL_PUBLISH_WAIT", "600");
+                },
+            );
+            assert!(run.success, "{context}: {}", run.output());
+            let sleeps = std::fs::read_to_string(&log).unwrap_or_default();
+            let polls: Vec<&str> = sleeps.lines().collect();
+            assert_eq!(polls, SHIPPED_POLL_DELAYS, "{context}: {}", run.output());
+        });
     }
 
     /// A non-404 failure fetching an asset is not a pending upload: every
