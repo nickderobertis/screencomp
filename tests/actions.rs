@@ -3645,12 +3645,22 @@ mod install_action {
     /// `path` with a `sleep` first on it that appends its argument to `log`
     /// and returns at once, so the shipped backoff runs without waiting.
     fn path_recording_sleeps(work: &Path, log: &Path, path: &str) -> String {
+        path_with_sleep_stub(work, log, path, "")
+    }
+
+    /// `path_recording_sleeps`, but each sleep then really waits, by the
+    /// `sleep` behind the stub's own first PATH entry.
+    fn path_recording_real_sleeps(work: &Path, log: &Path, path: &str) -> String {
+        path_with_sleep_stub(work, log, path, "PATH=\"${PATH#*:}\" exec sleep \"$1\"\n")
+    }
+
+    fn path_with_sleep_stub(work: &Path, log: &Path, path: &str, then: &str) -> String {
         let bin = work.join("bin");
         std::fs::create_dir(&bin).unwrap();
         let stub = bin.join("sleep");
         std::fs::write(
             &stub,
-            format!("#!/bin/sh\necho \"$1\" >>'{}'\n", path_str(log)),
+            format!("#!/bin/sh\necho \"$1\" >>'{}'\n{then}", path_str(log)),
         )
         .unwrap();
         let made_executable = command("chmod").arg("+x").arg(&stub).status().unwrap();
@@ -3995,6 +4005,65 @@ mod install_action {
             SHIPPED_POLL_DELAYS,
             "{}",
             run.output()
+        );
+    }
+
+    /// A backoff base longer than the whole deadline: every poll's sleep must
+    /// be cut to what is left of the deadline, so the last check falls on it.
+    const CLAMP_WAIT_S: u64 = 2;
+    const CLAMP_BASE_MS: &str = "5000";
+
+    fn assert_sleeps_cut_to_the_deadline(
+        success: bool,
+        sleeps: &str,
+        elapsed: Duration,
+        context: &str,
+    ) {
+        assert!(!success, "{context}");
+        let sleeps: Vec<f64> = sleeps.lines().map(|line| line.parse().unwrap()).collect();
+        assert!(!sleeps.is_empty(), "{context}");
+        for sleep in &sleeps {
+            assert!(*sleep <= CLAMP_WAIT_S as f64, "{context}: {sleeps:?}");
+        }
+        // Uncut, the first sleep alone would run 5s.
+        assert!(
+            elapsed < Duration::from_secs(CLAMP_WAIT_S + 2),
+            "{context}: {elapsed:?}"
+        );
+        assert!(
+            elapsed > Duration::from_secs(CLAMP_WAIT_S - 1),
+            "{context}: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn a_poll_never_sleeps_past_the_deadline() {
+        let stub = TempDir::new().unwrap();
+        let log = stub.path().join("sleeps");
+        let run = install_with(
+            plan_for(Op::Archive, vec![Reply::Status(404)]),
+            TAG,
+            Timing::Scaled,
+            |cmd| {
+                cmd.env(
+                    "PATH",
+                    path_recording_real_sleeps(stub.path(), &log, &std::env::var("PATH").unwrap()),
+                )
+                .env("SCREENCOMP_INSTALL_PUBLISH_WAIT", CLAMP_WAIT_S.to_string())
+                .env("SCREENCOMP_INSTALL_RETRY_BASE_MS", CLAMP_BASE_MS)
+                .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "30000");
+            },
+        );
+        let sleeps = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_sleeps_cut_to_the_deadline(run.success, &sleeps, run.elapsed, &run.output());
+        assert!(
+            run.stderr
+                .lines()
+                .last()
+                .unwrap()
+                .contains("is still not found (HTTP 404)"),
+            "{}",
+            run.stderr
         );
     }
 
@@ -4376,6 +4445,37 @@ mod install_action {
             let polls: Vec<&str> = sleeps.lines().collect();
             assert_eq!(polls, SHIPPED_POLL_DELAYS, "{context}: {}", run.output());
         });
+    }
+
+    #[test]
+    fn install_sh_never_sleeps_past_the_deadline() {
+        let stub = TempDir::new().unwrap();
+        let log = stub.path().join("sleeps");
+        let run = install_script(
+            plan_for(Op::Archive, vec![Reply::Status(404)]),
+            TAG,
+            Fetcher::Curl,
+            |cmd| {
+                cmd.env(
+                    "PATH",
+                    path_recording_real_sleeps(stub.path(), &log, &std::env::var("PATH").unwrap()),
+                )
+                .env("SCREENCOMP_INSTALL_PUBLISH_WAIT", CLAMP_WAIT_S.to_string())
+                .env("SCREENCOMP_INSTALL_RETRY_BASE_MS", CLAMP_BASE_MS)
+                .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "30000");
+            },
+        );
+        let sleeps = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_sleeps_cut_to_the_deadline(run.success, &sleeps, run.elapsed, &run.output());
+        assert!(
+            run.stderr
+                .lines()
+                .last()
+                .unwrap()
+                .contains("is still not found (HTTP 404)"),
+            "{}",
+            run.stderr
+        );
     }
 
     /// A non-404 failure fetching an asset is not a pending upload: every
