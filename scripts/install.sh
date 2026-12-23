@@ -58,7 +58,7 @@ for _setting in PUBLISH_WAIT:"$PUBLISH_WAIT" RETRY_BASE_MS:"$RETRY_BASE_MS" RETR
     # Nine digits at most keeps the backoff doubling inside shell arithmetic.
     case "$_value" in
         '' | 0* | *[!0-9]* | ??????????*)
-            printf "error: SCREENCOMP_INSTALL_%s must be a positive integer of at most 9 digits, got '%s'\n" "${_setting%%:*}" "$_value" >&2
+            printf "error: SCREENCOMP_INSTALL_%s must be a positive integer of at most 9 digits, got '%s'; correct or unset it\n" "${_setting%%:*}" "$_value" >&2
             exit 1
             ;;
     esac
@@ -171,11 +171,16 @@ download() {
         [ "$_rc" -ne 22 ] || [ "$_status" != 404 ] || _rc=4
     else
         # -S prints the response status lines, which name a 404 for GNU wget and
-        # BusyBox alike; wget's own exit code does not.
+        # BusyBox alike; wget's own exit code does not, and its 4 means a
+        # network failure, so only a parsed 404 may return 4.
         wget -q -S -O "$_out" "$_url" 2>"$_errors" || _rc=$?
         if [ "$_rc" -ne 0 ]; then
             _status="$(awk '{ for (i = 1; i < NF; i++) if ($i ~ /^HTTP\/[0-9.]+$/) code = $(i + 1) } END { print code }' "$_errors")"
-            [ "$_status" != 404 ] || _rc=4
+            if [ "$_status" = 404 ]; then
+                _rc=4
+            elif [ "$_rc" -eq 4 ]; then
+                _rc=1
+            fi
         fi
     fi
     [ "$_rc" -eq 0 ] || [ "$_rc" -eq 4 ] || cat "$_errors" >&2
@@ -186,12 +191,14 @@ download() {
 # fetch_asset <label> <url> <destination> <failure message>
 # A 404 means the release exists but release.yml has not uploaded this asset
 # yet: retry it with capped backoff until PUBLISH_DEADLINE, never sleeping past
-# it, then fail naming the version and the asset. Any other failure stops.
+# it, then fail naming the version and the asset. The wait is reported once,
+# not per poll. Any other failure stops.
 fetch_asset() {
     _label="$1"
     _asset_url="$2"
     _dest="$3"
     _delay_ms="$RETRY_BASE_MS"
+    _reported=false
     while :; do
         _rc=0
         download "$_asset_url" "$_dest" || _rc=$?
@@ -205,7 +212,10 @@ fetch_asset() {
         _sleep_ms="$_delay_ms"
         [ "$_sleep_ms" -le $((_left * 1000)) ] || _sleep_ms=$((_left * 1000))
         _delay="$(printf '%d.%03d' $((_sleep_ms / 1000)) $((_sleep_ms % 1000)))"
-        say "${_label} of release ${version} is not uploaded yet (HTTP 404); retrying in ${_delay}s, ${_left}s before the deadline: ${_asset_url}"
+        if [ "$_reported" = false ]; then
+            say "${_label} of release ${version} is not uploaded yet (HTTP 404); polling it for up to ${_left}s more: ${_asset_url}"
+            _reported=true
+        fi
         sleep "$_delay"
         _delay_ms=$((_delay_ms * 2))
     done
@@ -318,9 +328,9 @@ main() {
 
     say "downloading ${archive} (${version})..."
     fetch_asset "release archive ${archive}" "${base_url}/${archive}" "${tmp}/${archive}" \
-        "download failed: ${base_url}/${archive}"
+        "download failed: ${base_url}/${archive}; fix the network or access problem printed above, then rerun"
     fetch_asset "release checksum ${sumfile}" "${base_url}/${sumfile}" "${tmp}/${sumfile}" \
-        "checksum download failed: ${base_url}/${sumfile}"
+        "checksum download failed: ${base_url}/${sumfile}; fix the network or access problem printed above, then rerun"
 
     say "verifying checksum..."
     expected="$(awk '{print $1}' "${tmp}/${sumfile}")"

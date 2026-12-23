@@ -3869,7 +3869,6 @@ mod install_action {
         assert!(!run.stderr.contains("retrying"), "{}", run.stderr);
     }
 
-    /// `n` replies of 404, then `last`.
     fn not_uploaded_for(n: usize, last: Reply) -> Vec<Reply> {
         let mut replies = vec![Reply::Status(404); n];
         replies.push(last);
@@ -3940,9 +3939,10 @@ mod install_action {
         assert_eq!(run.attempts(Op::Archive).len(), 5, "{}", run.output());
         assert_eq!(run.attempts(Op::Checksum).len(), 5, "{}", run.output());
         assert_assets_kept_the_tag(&run.hits, "action");
+        // The wait is reported once per asset, not per poll.
         assert_eq!(
             run.stderr.matches("is not uploaded yet (HTTP 404)").count(),
-            8,
+            2,
             "{}",
             run.stderr
         );
@@ -3966,6 +3966,50 @@ mod install_action {
         assert!(run.stderr.contains("refusing to install"), "{}", run.stderr);
         assert_eq!(run.attempts(Op::Checksum).len(), 3);
         run.assert_nothing_installed();
+    }
+
+    /// `n` transient 503s, each after a 404.
+    fn interleaved_404_and_503(n: usize, last: Reply) -> Vec<Reply> {
+        let mut replies = Vec::new();
+        for _ in 0..n {
+            replies.extend([Reply::Status(404), Reply::Status(503)]);
+        }
+        replies.push(last);
+        replies
+    }
+
+    /// Polling a not-yet-uploaded asset spends none of the transient budget:
+    /// one short of the limit in 503s still installs, however many 404s
+    /// come between them, and the limit itself still fails.
+    #[test]
+    fn publication_polling_keeps_the_transient_attempt_budget() {
+        let within = MAX_ATTEMPTS - 1;
+        let run = install(
+            plan_for(Op::Archive, interleaved_404_and_503(within, Reply::Valid)),
+            TAG,
+            Timing::Scaled,
+        );
+        assert!(run.success, "{}", run.output());
+        assert_eq!(run.attempts(Op::Archive).len(), 2 * within + 1);
+
+        let run = install(
+            plan_for(
+                Op::Archive,
+                interleaved_404_and_503(MAX_ATTEMPTS, Reply::Valid),
+            ),
+            TAG,
+            Timing::Scaled,
+        );
+        assert!(!run.success, "{}", run.output());
+        run.assert_nothing_installed();
+        assert_eq!(run.attempts(Op::Archive).len(), 2 * MAX_ATTEMPTS);
+        let failure = run.stderr.lines().last().unwrap();
+        assert!(
+            failure.contains(&format!(
+                "failed after {MAX_ATTEMPTS} attempts (last error: HTTP 503)"
+            )),
+            "{failure}"
+        );
     }
 
     #[test]
@@ -4149,7 +4193,8 @@ mod install_action {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
     }
 
-    /// Run `check` for every fetcher on its own thread.
+    /// Each fetcher's run waits out real deadlines, so they run concurrently to
+    /// keep the suite's wall time to one wait.
     fn for_each_fetcher(check: impl Fn(Fetcher) + Sync) {
         std::thread::scope(|scope| {
             for fetcher in FETCHERS {
@@ -4175,11 +4220,12 @@ mod install_action {
             assert_assets_kept_the_tag(&run.hits, &context);
             assert_eq!(
                 run.stderr.matches("is not uploaded yet (HTTP 404)").count(),
-                6,
+                2,
                 "{context}: {}",
                 run.stderr
             );
-            // Each poll is reported once, without the fetcher's own 404 output.
+            // The wait is reported once per asset, without the fetcher's own 404
+            // output.
             for line in run.stderr.lines().filter(|line| line.contains("404")) {
                 assert!(line.contains("is not uploaded yet"), "{context}: {line}");
             }
@@ -4276,6 +4322,63 @@ mod install_action {
             "{}",
             run.stderr
         );
+    }
+
+    /// A non-404 failure fetching an asset is not a pending upload: every
+    /// fetcher stops at once and names the fix.
+    fn assert_stopped_without_waiting(run: &Install, context: &str) {
+        assert!(!run.success, "{context}: {}", run.output());
+        run.assert_nothing_installed();
+        assert!(
+            !run.stderr.contains("not uploaded yet"),
+            "{context}: {}",
+            run.stderr
+        );
+        assert!(
+            run.elapsed < Duration::from_secs(PUBLISH_WAIT_S - 1),
+            "{context}: {:?}",
+            run.elapsed
+        );
+        let failure = run.stderr.lines().last().unwrap_or_default();
+        assert!(
+            failure.contains("download failed: ")
+                && failure.contains(&format!("/releases/download/{TAG}/screencomp-{TAG}-"))
+                && failure.contains("fix the network or access problem printed above, then rerun"),
+            "{context}: {failure}"
+        );
+    }
+
+    #[test]
+    fn install_sh_stops_at_once_on_an_asset_refused_with_another_status() {
+        for_each_fetcher(|fetcher| {
+            let context = format!("{fetcher:?}");
+            let run = install_script(
+                plan_for(Op::Archive, vec![Reply::Status(403)]),
+                TAG,
+                fetcher,
+                |_| {},
+            );
+            assert_stopped_without_waiting(&run, &context);
+            assert_eq!(run.attempts(Op::Archive).len(), 1, "{context}");
+            assert!(run.stderr.contains("403"), "{context}: {}", run.stderr);
+        });
+    }
+
+    /// wget exits 4 for a network failure, the code install.sh reserves for a
+    /// 404, so a refused connection must still stop rather than poll.
+    #[test]
+    fn install_sh_stops_at_once_on_an_unreachable_asset_host() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let unreachable = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        for_each_fetcher(|fetcher| {
+            let context = format!("{fetcher:?}");
+            let run = install_script(Plan::new(), TAG, fetcher, |cmd| {
+                cmd.env("SCREENCOMP_INSTALL_GITHUB_URL", &unreachable);
+            });
+            assert_stopped_without_waiting(&run, &context);
+            assert!(run.hits.is_empty(), "{context}");
+        });
     }
 
     /// The shipped default of `${<name>:-<default>}` in `script`.
