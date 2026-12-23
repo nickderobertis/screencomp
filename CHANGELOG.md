@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.3](https://github.com/nickderobertis/screencomp/compare/v0.5.2...v0.5.3) - 2026-12-23
+
+### Fixed
+
+- *(action)* keep retrying a just-released version's missing archive until a fixed deadline ([#147](https://github.com/nickderobertis/screencomp/pull/147))
+
 ## [0.5.2](https://github.com/nickderobertis/screencomp/compare/v0.5.1...v0.5.2) - 2026-12-20
 
 ### Added
