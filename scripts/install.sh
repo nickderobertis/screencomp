@@ -169,7 +169,9 @@ download() {
     if [ "$DL" = "external" ]; then
         SCREENCOMP_DOWNLOAD_BEARER_TOKEN="" bash "$DOWNLOADER" "$_url" "$_out" 2>"$_errors" || _rc=$?
     elif [ "$DL" = "curl" ]; then
-        _status="$(curl -fsSL -o "$_out" -w '%{http_code}' "$_url" 2>"$_errors")" || _rc=$?
+        # `-o <dest> <url>` stays at arguments 2-4, as in action.yml: the release
+        # forge-transport doubles (scripts/release-artifact.mjs) read it there.
+        _status="$(curl -fsSL -o "$_out" "$_url" -w '%{http_code}' 2>"$_errors")" || _rc=$?
         [ "$_rc" -ne 22 ] || [ "$_status" != 404 ] || _rc=4
     else
         # -S prints the response status lines, which name a 404 for GNU wget and
