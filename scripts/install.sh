@@ -20,7 +20,13 @@
 # build from source: cargo install --git https://github.com/nickderobertis/screencomp --locked screencomp.
 #
 # SCREENCOMP_INSTALL_DOWNLOADER names a script taking `<url> <destination>` that
-# replaces curl/wget; this repository's own workflows pass scripts/download.sh.
+# replaces curl/wget and exits 4 for an HTTP 404; this repository's own workflows
+# pass scripts/download.sh.
+#
+# A release is published before release.yml uploads its archives, so an archive
+# or checksum answering 404 is polled until a deadline fixed when the install
+# starts (SCREENCOMP_INSTALL_PUBLISH_WAIT seconds, default 600), then fails
+# naming the version and the asset. A release lookup answering 404 fails at once.
 # The script itself stays standalone, because it is usually piped from the web.
 #
 # Like the tool it installs, this script never proceeds silently: it aborts
@@ -36,6 +42,25 @@ for _base_url in "$GITHUB_URL" "$GITHUB_API_URL"; do
     case "$_base_url" in
         http://* | https://*) ;;
         *) printf 'error: expected an http(s) base URL, got: %s; correct or unset SCREENCOMP_INSTALL_GITHUB_URL and SCREENCOMP_INSTALL_GITHUB_API_URL\n' "$_base_url" >&2; exit 1 ;;
+    esac
+done
+# How long, in seconds from the start of the install, a release's archive and
+# checksum may answer 404 before the install gives up on them. release.yml
+# creates the release first and uploads its assets once every platform has
+# built: its runs for v0.5.1 and v0.5.2 uploaded them 4m36s and 4m16s after
+# publishing, so 600s is twice that window. The retry knobs pace that polling,
+# in milliseconds, as action.yml's do; tests shrink all three.
+PUBLISH_WAIT="${SCREENCOMP_INSTALL_PUBLISH_WAIT:-600}"
+RETRY_BASE_MS="${SCREENCOMP_INSTALL_RETRY_BASE_MS:-2000}"
+RETRY_CAP_MS="${SCREENCOMP_INSTALL_RETRY_CAP_MS:-30000}"
+for _setting in PUBLISH_WAIT:"$PUBLISH_WAIT" RETRY_BASE_MS:"$RETRY_BASE_MS" RETRY_CAP_MS:"$RETRY_CAP_MS"; do
+    _value="${_setting#*:}"
+    # Nine digits at most keeps the backoff doubling inside shell arithmetic.
+    case "$_value" in
+        '' | 0* | *[!0-9]* | ??????????*)
+            printf "error: SCREENCOMP_INSTALL_%s must be a positive integer of at most 9 digits, got '%s'\n" "${_setting%%:*}" "$_value" >&2
+            exit 1
+            ;;
     esac
 done
 BIN="screencomp"
@@ -131,17 +156,59 @@ api_get() {
     fi
 }
 
-# Download a release asset (follows redirects) to a file.
+# Download a release asset (follows redirects) to a file. Returns 4 for an
+# HTTP 404, whose fetcher output is dropped because fetch_asset reports it, and
+# another non-zero status, with that output, for any other failure.
 download() {
     _url="$1"
     _out="$2"
+    _rc=0
+    _errors="$(mktemp)" || return 1
     if [ "$DL" = "external" ]; then
-        SCREENCOMP_DOWNLOAD_BEARER_TOKEN="" bash "$DOWNLOADER" "$_url" "$_out"
+        SCREENCOMP_DOWNLOAD_BEARER_TOKEN="" bash "$DOWNLOADER" "$_url" "$_out" 2>"$_errors" || _rc=$?
     elif [ "$DL" = "curl" ]; then
-        curl -fsSL -o "$_out" "$_url"
+        _status="$(curl -fsSL -o "$_out" -w '%{http_code}' "$_url" 2>"$_errors")" || _rc=$?
+        [ "$_rc" -ne 22 ] || [ "$_status" != 404 ] || _rc=4
     else
-        wget -qO "$_out" "$_url"
+        # -S prints the response status lines, which name a 404 for GNU wget and
+        # BusyBox alike; wget's own exit code does not.
+        wget -q -S -O "$_out" "$_url" 2>"$_errors" || _rc=$?
+        if [ "$_rc" -ne 0 ]; then
+            _status="$(awk '{ for (i = 1; i < NF; i++) if ($i ~ /^HTTP\/[0-9.]+$/) code = $(i + 1) } END { print code }' "$_errors")"
+            [ "$_status" != 404 ] || _rc=4
+        fi
     fi
+    [ "$_rc" -eq 0 ] || [ "$_rc" -eq 4 ] || cat "$_errors" >&2
+    rm -f "$_errors"
+    return "$_rc"
+}
+
+# fetch_asset <label> <url> <destination> <failure message>
+# A 404 means the release exists but release.yml has not uploaded this asset
+# yet: retry it with capped backoff until PUBLISH_DEADLINE, never sleeping past
+# it, then fail naming the version and the asset. Any other failure stops.
+fetch_asset() {
+    _label="$1"
+    _asset_url="$2"
+    _dest="$3"
+    _delay_ms="$RETRY_BASE_MS"
+    while :; do
+        _rc=0
+        download "$_asset_url" "$_dest" || _rc=$?
+        [ "$_rc" -ne 0 ] || return 0
+        rm -f "$_dest"
+        [ "$_rc" -eq 4 ] || err "$4"
+        _left=$((PUBLISH_DEADLINE - $(date +%s)))
+        [ "$_left" -gt 0 ] \
+            || err "${_label} of release ${version} is still not found (HTTP 404) ${PUBLISH_WAIT}s after the install started; the release may never have uploaded it: ${_asset_url}. ACTION: check that release's assets, or pin --version to a release that has them"
+        [ "$_delay_ms" -le "$RETRY_CAP_MS" ] || _delay_ms="$RETRY_CAP_MS"
+        _sleep_ms="$_delay_ms"
+        [ "$_sleep_ms" -le $((_left * 1000)) ] || _sleep_ms=$((_left * 1000))
+        _delay="$(printf '%d.%03d' $((_sleep_ms / 1000)) $((_sleep_ms % 1000)))"
+        say "${_label} of release ${version} is not uploaded yet (HTTP 404); retrying in ${_delay}s, ${_left}s before the deadline: ${_asset_url}"
+        sleep "$_delay"
+        _delay_ms=$((_delay_ms * 2))
+    done
 }
 
 # Resolve the latest release tag by reading "tag_name" from the GitHub API.
@@ -231,6 +298,9 @@ main() {
         err "need curl or wget to download"
     fi
 
+    # One deadline, fixed now, bounds the wait for both release assets.
+    PUBLISH_DEADLINE=$(($(date +%s) + PUBLISH_WAIT))
+
     if [ -z "$version" ]; then
         say "resolving latest release..."
         version="$(latest_tag)"
@@ -247,10 +317,10 @@ main() {
     trap 'rm -rf "$tmp"' EXIT INT TERM
 
     say "downloading ${archive} (${version})..."
-    download "${base_url}/${archive}" "${tmp}/${archive}" \
-        || err "download failed: ${base_url}/${archive}"
-    download "${base_url}/${sumfile}" "${tmp}/${sumfile}" \
-        || err "checksum download failed: ${base_url}/${sumfile}"
+    fetch_asset "release archive ${archive}" "${base_url}/${archive}" "${tmp}/${archive}" \
+        "download failed: ${base_url}/${archive}"
+    fetch_asset "release checksum ${sumfile}" "${base_url}/${sumfile}" "${tmp}/${sumfile}" \
+        "checksum download failed: ${base_url}/${sumfile}"
 
     say "verifying checksum..."
     expected="$(awk '{print $1}' "${tmp}/${sumfile}")"

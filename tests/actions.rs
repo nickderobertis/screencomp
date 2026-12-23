@@ -3302,6 +3302,8 @@ mod install_action {
     const MAX_ATTEMPTS: usize = 8;
     /// The test backoff, in milliseconds: base 20 doubling to a cap of 80.
     const SCALED_DELAYS_MS: [u64; 7] = [20, 40, 80, 80, 80, 80, 80];
+    /// The test publication deadline, in seconds, in place of the shipped 600.
+    const PUBLISH_WAIT_S: u64 = 3;
 
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     enum Op {
@@ -3604,7 +3606,11 @@ mod install_action {
             Timing::Scaled => {
                 cmd.env("SCREENCOMP_INSTALL_ATTEMPT_TIMEOUT", "2")
                     .env("SCREENCOMP_INSTALL_RETRY_BASE_MS", "20")
-                    .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "80");
+                    .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "80")
+                    .env(
+                        "SCREENCOMP_INSTALL_PUBLISH_WAIT",
+                        PUBLISH_WAIT_S.to_string(),
+                    );
             }
             Timing::ShippedWithRecordedSleep => {
                 let bin = work.path().join("bin");
@@ -3843,23 +3849,504 @@ mod install_action {
     }
 
     #[test]
-    fn permanent_failure_stops_after_one_attempt_and_names_what_is_missing() {
-        for op in OPS {
-            let run = install(
-                plan_for(op, vec![Reply::Status(404)]),
-                version_for(op),
-                Timing::Scaled,
-            );
-            assert!(!run.success, "{op:?}: {}", run.output());
-            run.assert_nothing_installed();
-            assert_eq!(run.attempts(op).len(), 1, "{op:?}");
-            let (name, url) = run.expected_name_and_url(op);
-            let failure = run.stderr.lines().last().unwrap();
+    fn a_missing_release_stops_after_one_attempt_and_names_what_is_missing() {
+        let op = Op::Lookup;
+        let run = install(
+            plan_for(op, vec![Reply::Status(404)]),
+            version_for(op),
+            Timing::Scaled,
+        );
+        assert!(!run.success, "{}", run.output());
+        run.assert_nothing_installed();
+        assert_eq!(run.attempts(op).len(), 1);
+        assert!(run.attempts(Op::Archive).is_empty());
+        let (name, url) = run.expected_name_and_url(op);
+        let failure = run.stderr.lines().last().unwrap();
+        assert!(
+            failure.contains(&name) && failure.contains(&url) && failure.contains("not found"),
+            "{failure}"
+        );
+        assert!(!run.stderr.contains("retrying"), "{}", run.stderr);
+    }
+
+    /// `n` replies of 404, then `last`.
+    fn not_uploaded_for(n: usize, last: Reply) -> Vec<Reply> {
+        let mut replies = vec![Reply::Status(404); n];
+        replies.push(last);
+        replies
+    }
+
+    /// Every asset request asked for `TAG`, the version resolved at the start.
+    fn assert_assets_kept_the_tag(hits: &[Hit], context: &str) {
+        let assets: Vec<&Hit> = hits.iter().filter(|hit| hit.op != Op::Lookup).collect();
+        assert!(!assets.is_empty(), "{context}");
+        for hit in assets {
             assert!(
-                failure.contains(&name) && failure.contains(&url) && failure.contains("not found"),
-                "{op:?}: {failure}"
+                hit.path
+                    .contains(&format!("/releases/download/{TAG}/screencomp-{TAG}-")),
+                "{context}: {}",
+                hit.path
             );
-            assert!(!run.stderr.contains("retrying"), "{op:?}: {}", run.stderr);
+        }
+    }
+
+    fn assert_runnable_install(binary: &Path, context: &str) {
+        let version = command(binary).arg("--version").output().unwrap();
+        assert!(version.status.success(), "{context}");
+        assert!(
+            String::from_utf8_lossy(&version.stdout).starts_with("screencomp "),
+            "{context}"
+        );
+    }
+
+    /// The failure of an asset still answering 404 at the deadline names the
+    /// version and the asset, and comes near the configured deadline.
+    fn assert_missing_at_deadline(
+        success: bool,
+        stderr: &str,
+        elapsed: Duration,
+        asset: &str,
+        context: &str,
+    ) {
+        assert!(!success, "{context}: {stderr}");
+        let failure = stderr.lines().last().unwrap();
+        assert!(
+            failure.contains(&format!("of release {TAG} is still not found (HTTP 404)"))
+                && failure.contains(asset)
+                && failure.contains(&format!("{PUBLISH_WAIT_S}s after the install started")),
+            "{context}: {failure}"
+        );
+        // Whole-second clocks put the deadline within a second either side.
+        let wait = Duration::from_secs(PUBLISH_WAIT_S);
+        assert!(
+            elapsed > wait - Duration::from_secs(1),
+            "{context}: {elapsed:?}"
+        );
+        assert!(
+            elapsed < wait + Duration::from_secs(3),
+            "{context}: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn assets_not_yet_uploaded_are_awaited_and_install_the_resolved_version() {
+        let plan = HashMap::from([
+            (Op::Archive, not_uploaded_for(4, Reply::Valid)),
+            (Op::Checksum, not_uploaded_for(4, Reply::Valid)),
+        ]);
+        let run = install(plan, "latest", Timing::Scaled);
+        assert!(run.success, "{}", run.output());
+        assert_eq!(run.attempts(Op::Lookup).len(), 1, "{}", run.output());
+        assert_eq!(run.attempts(Op::Archive).len(), 5, "{}", run.output());
+        assert_eq!(run.attempts(Op::Checksum).len(), 5, "{}", run.output());
+        assert_assets_kept_the_tag(&run.hits, "action");
+        assert_eq!(
+            run.stderr.matches("is not uploaded yet (HTTP 404)").count(),
+            8,
+            "{}",
+            run.stderr
+        );
+        assert!(
+            run.stdout.contains(&format!("Installing screencomp {TAG}")),
+            "{}",
+            run.output()
+        );
+        let bindir = std::fs::read_to_string(&run.path_file).unwrap();
+        assert_runnable_install(&Path::new(bindir.trim()).join("screencomp"), "action");
+    }
+
+    #[test]
+    fn an_awaited_checksum_is_still_verified() {
+        let run = install(
+            plan_for(Op::Checksum, not_uploaded_for(2, Reply::WrongChecksum)),
+            TAG,
+            Timing::Scaled,
+        );
+        assert!(!run.success, "{}", run.output());
+        assert!(run.stderr.contains("refusing to install"), "{}", run.stderr);
+        assert_eq!(run.attempts(Op::Checksum).len(), 3);
+        run.assert_nothing_installed();
+    }
+
+    #[test]
+    fn an_asset_still_missing_at_the_deadline_fails_naming_the_version_and_asset() {
+        std::thread::scope(|scope| {
+            for (op, suffix) in [(Op::Archive, ".tar.gz"), (Op::Checksum, ".sha256")] {
+                scope.spawn(move || {
+                    let run = install(plan_for(op, vec![Reply::Status(404)]), TAG, Timing::Scaled);
+                    run.assert_nothing_installed();
+                    let (name, url) = run.expected_name_and_url(op);
+                    assert!(name.ends_with(&format!("screencomp-{TAG}-")), "{name}");
+                    let failure = run.stderr.lines().last().unwrap_or_default();
+                    assert!(
+                        failure.contains(&name)
+                            && failure.contains(&url)
+                            && failure.contains(suffix),
+                        "{op:?}: {failure}"
+                    );
+                    assert_missing_at_deadline(
+                        run.success,
+                        &run.stderr,
+                        run.elapsed,
+                        suffix,
+                        &format!("{op:?}"),
+                    );
+                    assert!(run.attempts(op).len() > 2, "{op:?}");
+                });
+            }
+        });
+    }
+
+    /// The installer spends most of a long deadline waiting for the archive;
+    /// the checksum then gets only what is left of that same deadline.
+    #[test]
+    fn the_archive_and_checksum_share_one_deadline_from_the_install_start() {
+        const WAIT_S: u64 = 8;
+        const ARCHIVE_404S: usize = 8;
+        let plan = HashMap::from([
+            (Op::Archive, not_uploaded_for(ARCHIVE_404S, Reply::Valid)),
+            (Op::Checksum, vec![Reply::Status(404)]),
+        ]);
+        let run = install_with(plan, TAG, Timing::Scaled, |cmd| {
+            cmd.env("SCREENCOMP_INSTALL_PUBLISH_WAIT", WAIT_S.to_string())
+                .env("SCREENCOMP_INSTALL_RETRY_BASE_MS", "500")
+                .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "500");
+        });
+        assert!(!run.success, "{}", run.output());
+        run.assert_nothing_installed();
+        let archive = run.attempts(Op::Archive);
+        let checksum = run.attempts(Op::Checksum);
+        assert_eq!(archive.len(), ARCHIVE_404S + 1, "{}", run.output());
+        let start = archive[0];
+        // Eight half-second waits: the archive arrived half the deadline in.
+        let archive_arrived = archive[ARCHIVE_404S] - start;
+        assert!(
+            archive_arrived >= Duration::from_secs(4),
+            "{archive_arrived:?}"
+        );
+        assert!(checksum.len() > 1, "{}", run.output());
+        // A deadline restarted for the checksum would run past 4s + 7s = 11s.
+        let last_check = *checksum.last().unwrap() - start;
+        assert!(
+            last_check < Duration::from_secs(WAIT_S) + Duration::from_millis(1500),
+            "{last_check:?}: {}",
+            run.output()
+        );
+        assert!(
+            last_check > Duration::from_secs(WAIT_S - 1),
+            "{last_check:?}: {}",
+            run.output()
+        );
+        assert!(
+            run.stderr
+                .lines()
+                .last()
+                .unwrap()
+                .contains(&format!("{WAIT_S}s after the install started")),
+            "{}",
+            run.stderr
+        );
+    }
+
+    /// How `scripts/install.sh` fetches: each reports a 404 its own way.
+    #[derive(Clone, Copy, Debug)]
+    enum Fetcher {
+        Curl,
+        /// Wget alone, on a PATH with no curl.
+        Wget,
+        /// `scripts/download.sh`, as this repository's workflows pass it.
+        Repository,
+    }
+
+    const FETCHERS: [Fetcher; 3] = [Fetcher::Curl, Fetcher::Wget, Fetcher::Repository];
+
+    /// A PATH holding every tool on this one except curl.
+    fn path_without_curl(work: &Path) -> String {
+        let bin = work.join("no-curl-bin");
+        std::fs::create_dir(&bin).unwrap();
+        let path = std::env::var_os("PATH").unwrap();
+        for dir in std::env::split_paths(&path) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if entry.file_name() != "curl" {
+                    // The first directory on the PATH to name a tool wins.
+                    let _ = std::os::unix::fs::symlink(entry.path(), bin.join(entry.file_name()));
+                }
+            }
+        }
+        path_str(&bin).to_owned()
+    }
+
+    /// Runs `scripts/install.sh` under `sh` against the local server, installing
+    /// into `<runner>/screencomp-bin` so `Install` reads it as the action's.
+    fn install_script(
+        plan: Plan,
+        version: &str,
+        fetcher: Fetcher,
+        adjust: impl FnOnce(&mut Command),
+    ) -> Install {
+        let server = start_server(plan);
+        archive();
+        let work = TempDir::new().unwrap();
+        let runner_temp = work.path().join("runner");
+        std::fs::create_dir(&runner_temp).unwrap();
+        let mut cmd = command("sh");
+        cmd.arg(repo_path("scripts/install.sh"));
+        if version != "latest" {
+            cmd.args(["--version", version]);
+        }
+        cmd.arg("--to")
+            .arg(runner_temp.join("screencomp-bin"))
+            .current_dir(work.path())
+            .env_remove("SCREENCOMP_INSTALL_DOWNLOADER")
+            .env_remove("GITHUB_TOKEN")
+            .env("SCREENCOMP_INSTALL_GITHUB_URL", &server.url)
+            .env(
+                "SCREENCOMP_INSTALL_GITHUB_API_URL",
+                format!("{}/api", server.url),
+            )
+            .env("SCREENCOMP_INSTALL_RETRY_BASE_MS", "20")
+            .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "80")
+            .env(
+                "SCREENCOMP_INSTALL_PUBLISH_WAIT",
+                PUBLISH_WAIT_S.to_string(),
+            );
+        match fetcher {
+            Fetcher::Curl => {}
+            Fetcher::Wget => {
+                cmd.env("PATH", path_without_curl(work.path()));
+            }
+            Fetcher::Repository => {
+                cmd.env(
+                    "SCREENCOMP_INSTALL_DOWNLOADER",
+                    repo_path("scripts/download.sh"),
+                )
+                .env("SCREENCOMP_DOWNLOAD_ATTEMPT_TIMEOUT", "2")
+                .env("SCREENCOMP_DOWNLOAD_RETRY_BASE_MS", "20")
+                .env("SCREENCOMP_DOWNLOAD_RETRY_CAP_MS", "80");
+            }
+        }
+        adjust(&mut cmd);
+        let stdout_path = work.path().join("stdout");
+        let stderr_path = work.path().join("stderr");
+        let (status, elapsed) = run_to_deadline(cmd, &stdout_path, &stderr_path);
+        let hits = server.hits.lock().unwrap().clone();
+        Install {
+            sleeps: None,
+            server_url: server.url,
+            hits,
+            success: status.success(),
+            stdout: std::fs::read_to_string(&stdout_path).unwrap(),
+            stderr: std::fs::read_to_string(&stderr_path).unwrap(),
+            elapsed,
+            // install.sh writes no GITHUB_PATH; this file never appears.
+            path_file: work.path().join("github-path"),
+            runner_temp,
+            _work: work,
+        }
+    }
+
+    fn repo_path(relative: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
+    }
+
+    /// Run `check` for every fetcher on its own thread.
+    fn for_each_fetcher(check: impl Fn(Fetcher) + Sync) {
+        std::thread::scope(|scope| {
+            for fetcher in FETCHERS {
+                let check = &check;
+                scope.spawn(move || check(fetcher));
+            }
+        });
+    }
+
+    #[test]
+    fn install_sh_awaits_assets_not_yet_uploaded_and_installs_the_resolved_version() {
+        for_each_fetcher(|fetcher| {
+            let context = format!("{fetcher:?}");
+            let plan = HashMap::from([
+                (Op::Archive, not_uploaded_for(3, Reply::Valid)),
+                (Op::Checksum, not_uploaded_for(3, Reply::Valid)),
+            ]);
+            let run = install_script(plan, "latest", fetcher, |_| {});
+            assert!(run.success, "{context}: {}", run.output());
+            assert_eq!(run.attempts(Op::Lookup).len(), 1, "{context}");
+            assert_eq!(run.attempts(Op::Archive).len(), 4, "{context}");
+            assert_eq!(run.attempts(Op::Checksum).len(), 4, "{context}");
+            assert_assets_kept_the_tag(&run.hits, &context);
+            assert_eq!(
+                run.stderr.matches("is not uploaded yet (HTTP 404)").count(),
+                6,
+                "{context}: {}",
+                run.stderr
+            );
+            // Each poll is reported once, without the fetcher's own 404 output.
+            for line in run.stderr.lines().filter(|line| line.contains("404")) {
+                assert!(line.contains("is not uploaded yet"), "{context}: {line}");
+            }
+            assert!(
+                run.stderr.contains(&format!("installed screencomp {TAG}")),
+                "{context}: {}",
+                run.stderr
+            );
+            assert_runnable_install(&run.runner_temp.join("screencomp-bin/screencomp"), &context);
+        });
+    }
+
+    #[test]
+    fn install_sh_still_verifies_an_awaited_checksum() {
+        let run = install_script(
+            plan_for(Op::Checksum, not_uploaded_for(2, Reply::WrongChecksum)),
+            TAG,
+            Fetcher::Curl,
+            |_| {},
+        );
+        assert!(!run.success, "{}", run.output());
+        assert!(run.stderr.contains("checksum mismatch"), "{}", run.stderr);
+        run.assert_nothing_installed();
+    }
+
+    #[test]
+    fn install_sh_fails_naming_the_version_and_an_asset_still_missing_at_the_deadline() {
+        for_each_fetcher(|fetcher| {
+            for (op, suffix) in [(Op::Archive, ".tar.gz"), (Op::Checksum, ".sha256")] {
+                let context = format!("{fetcher:?}/{op:?}");
+                let run =
+                    install_script(plan_for(op, vec![Reply::Status(404)]), TAG, fetcher, |_| {});
+                run.assert_nothing_installed();
+                let kind = if op == Op::Archive {
+                    "archive"
+                } else {
+                    "checksum"
+                };
+                let failure = run.stderr.lines().last().unwrap_or_default();
+                assert!(
+                    failure.contains(&format!("release {kind} screencomp-{TAG}-"))
+                        && failure.contains(&format!("/releases/download/{TAG}/")),
+                    "{context}: {failure}"
+                );
+                assert_missing_at_deadline(run.success, &run.stderr, run.elapsed, suffix, &context);
+                assert!(run.attempts(op).len() > 2, "{context}");
+            }
+        });
+    }
+
+    #[test]
+    fn install_sh_shares_one_deadline_between_the_archive_and_checksum() {
+        const WAIT_S: u64 = 8;
+        const ARCHIVE_404S: usize = 8;
+        let plan = HashMap::from([
+            (Op::Archive, not_uploaded_for(ARCHIVE_404S, Reply::Valid)),
+            (Op::Checksum, vec![Reply::Status(404)]),
+        ]);
+        let run = install_script(plan, TAG, Fetcher::Curl, |cmd| {
+            cmd.env("SCREENCOMP_INSTALL_PUBLISH_WAIT", WAIT_S.to_string())
+                .env("SCREENCOMP_INSTALL_RETRY_BASE_MS", "500")
+                .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "500");
+        });
+        assert!(!run.success, "{}", run.output());
+        run.assert_nothing_installed();
+        let archive = run.attempts(Op::Archive);
+        let checksum = run.attempts(Op::Checksum);
+        assert_eq!(archive.len(), ARCHIVE_404S + 1, "{}", run.output());
+        let start = archive[0];
+        let archive_arrived = archive[ARCHIVE_404S] - start;
+        assert!(
+            archive_arrived >= Duration::from_secs(4),
+            "{archive_arrived:?}"
+        );
+        assert!(checksum.len() > 1, "{}", run.output());
+        // A deadline restarted for the checksum would run past 4s + 7s = 11s.
+        let last_check = *checksum.last().unwrap() - start;
+        assert!(
+            last_check < Duration::from_secs(WAIT_S) + Duration::from_millis(1500),
+            "{last_check:?}: {}",
+            run.output()
+        );
+        assert!(
+            last_check > Duration::from_secs(WAIT_S - 1),
+            "{last_check:?}: {}",
+            run.output()
+        );
+        assert!(
+            run.stderr
+                .lines()
+                .last()
+                .unwrap()
+                .contains(&format!("{WAIT_S}s after the install started")),
+            "{}",
+            run.stderr
+        );
+    }
+
+    /// The shipped default of `${<name>:-<default>}` in `script`.
+    fn shipped_default<'a>(script: &'a str, name: &str) -> &'a str {
+        let marker = format!("${{{name}:-");
+        let start = script
+            .find(&marker)
+            .unwrap_or_else(|| panic!("{name} unset"))
+            + marker.len();
+        let length = script[start..].find('}').unwrap();
+        &script[start..start + length]
+    }
+
+    /// The suite shrinks these waits, so only this pins what consumers get:
+    /// the action and install.sh poll a not-yet-uploaded asset alike.
+    #[test]
+    fn the_action_and_install_sh_share_one_publication_wait() {
+        let action = action_step_script(&repo_file("action.yml"), "Install screencomp");
+        let script = repo_file("scripts/install.sh");
+        for (name, expected) in [
+            ("SCREENCOMP_INSTALL_PUBLISH_WAIT", "600"),
+            ("SCREENCOMP_INSTALL_RETRY_BASE_MS", "2000"),
+            ("SCREENCOMP_INSTALL_RETRY_CAP_MS", "30000"),
+        ] {
+            assert_eq!(shipped_default(&action, name), expected, "action {name}");
+            assert_eq!(
+                shipped_default(&script, name),
+                expected,
+                "install.sh {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn install_sh_stops_at_once_on_a_missing_release() {
+        let run = install_script(
+            plan_for(Op::Lookup, vec![Reply::Status(404)]),
+            "latest",
+            Fetcher::Curl,
+            |_| {},
+        );
+        assert!(!run.success, "{}", run.output());
+        assert_eq!(run.attempts(Op::Lookup).len(), 1);
+        assert!(run.attempts(Op::Archive).is_empty());
+        assert!(
+            run.stderr.contains("could not query the latest release"),
+            "{}",
+            run.stderr
+        );
+        assert!(!run.stderr.contains("retrying"), "{}", run.stderr);
+    }
+
+    #[test]
+    fn install_sh_refuses_a_malformed_wait_setting_before_any_request() {
+        for name in [
+            "SCREENCOMP_INSTALL_PUBLISH_WAIT",
+            "SCREENCOMP_INSTALL_RETRY_BASE_MS",
+            "SCREENCOMP_INSTALL_RETRY_CAP_MS",
+        ] {
+            for value in ["0", "soon", "1.5", "9999999999"] {
+                let run = install_script(Plan::new(), TAG, Fetcher::Curl, |cmd| {
+                    cmd.env(name, value);
+                });
+                assert!(!run.success, "{name}={value}: {}", run.output());
+                assert!(
+                    run.stderr.contains(name) && run.stderr.contains(&format!("got '{value}'")),
+                    "{name}={value}: {}",
+                    run.stderr
+                );
+                assert!(run.hits.is_empty(), "{name}={value}");
+            }
         }
     }
 
@@ -4026,6 +4513,7 @@ mod install_action {
             "SCREENCOMP_INSTALL_ATTEMPT_TIMEOUT",
             "SCREENCOMP_INSTALL_RETRY_BASE_MS",
             "SCREENCOMP_INSTALL_RETRY_CAP_MS",
+            "SCREENCOMP_INSTALL_PUBLISH_WAIT",
         ] {
             for value in ["0", "-1", "soon", "1.5", "99999999999"] {
                 let run = install_with(Plan::new(), TAG, Timing::Scaled, |cmd| {
@@ -4499,6 +4987,7 @@ exec tar -xf "$(unix "$2")" -C "$(unix "$4")"
             hits: Vec<Hit>,
             url: String,
             success: bool,
+            code: Option<i32>,
             stderr: String,
             elapsed: Duration,
             sleeps: Vec<String>,
@@ -4560,6 +5049,7 @@ exec tar -xf "$(unix "$2")" -C "$(unix "$4")"
                 hits,
                 url,
                 success: status.success(),
+                code: status.code(),
                 stderr: std::fs::read_to_string(&stderr_path).unwrap(),
                 elapsed,
                 sleeps: sleep_log
@@ -4672,6 +5162,8 @@ exec tar -xf "$(unix "$2")" -C "$(unix "$4")"
         fn a_missing_download_stops_after_one_attempt() {
             let run = download(vec![Reply::Status(404)], Timing::Scaled);
             assert!(!run.success, "{}", run.stderr);
+            // install.sh reads exit 4 as "not uploaded yet".
+            assert_eq!(run.code, Some(4), "{}", run.stderr);
             assert_eq!(run.hits.len(), 1);
             assert_no_files_left(&run);
             assert!(
@@ -5920,7 +6412,13 @@ exec tar -xf "$(unix "$2")" -C "$(unix "$4")"
                 )
                 .env("SCREENCOMP_DOWNLOAD_ATTEMPT_TIMEOUT", "2")
                 .env("SCREENCOMP_DOWNLOAD_RETRY_BASE_MS", "20")
-                .env("SCREENCOMP_DOWNLOAD_RETRY_CAP_MS", "80");
+                .env("SCREENCOMP_DOWNLOAD_RETRY_CAP_MS", "80")
+                .env("SCREENCOMP_INSTALL_RETRY_BASE_MS", "20")
+                .env("SCREENCOMP_INSTALL_RETRY_CAP_MS", "80")
+                .env(
+                    "SCREENCOMP_INSTALL_PUBLISH_WAIT",
+                    PUBLISH_WAIT_S.to_string(),
+                );
             let mut sleep_log = None;
             let mut gh_log = None;
             match release_ready_at {
@@ -5997,13 +6495,27 @@ exec tar -xf "$(unix "$2")" -C "$(unix "$4")"
         }
 
         #[test]
-        fn the_sync_demo_install_stops_at_once_on_a_404() {
-            for op in OPS {
+        fn the_sync_demo_install_stops_at_once_on_a_missing_release() {
+            let run = sync_install(plan_for(Op::Lookup, vec![Reply::Status(404)]), None);
+            run.assert_skipped_install("lookup");
+            assert_eq!(run.attempts(Op::Lookup).len(), 1, "{}", run.output);
+            assert!(
+                run.output.contains("download not found (HTTP 404)"),
+                "{}",
+                run.output
+            );
+        }
+
+        #[test]
+        fn the_sync_demo_install_waits_out_a_missing_asset_to_the_deadline() {
+            for op in [Op::Archive, Op::Checksum] {
                 let run = sync_install(plan_for(op, vec![Reply::Status(404)]), None);
                 run.assert_skipped_install(&format!("{op:?}"));
-                assert_eq!(run.attempts(op).len(), 1, "{op:?}: {}", run.output);
+                assert!(run.attempts(op).len() > 1, "{op:?}: {}", run.output);
                 assert!(
-                    run.output.contains("download not found (HTTP 404)"),
+                    run.output.contains(&format!(
+                        "of release {TAG} is still not found (HTTP 404) {PUBLISH_WAIT_S}s after the install started"
+                    )),
                     "{op:?}: {}",
                     run.output
                 );
