@@ -4218,17 +4218,9 @@ mod install_action {
             assert_eq!(run.attempts(Op::Archive).len(), 4, "{context}");
             assert_eq!(run.attempts(Op::Checksum).len(), 4, "{context}");
             assert_assets_kept_the_tag(&run.hits, &context);
-            assert_eq!(
-                run.stderr.matches("is not uploaded yet (HTTP 404)").count(),
-                2,
-                "{context}: {}",
-                run.stderr
-            );
-            // The wait is reported once per asset, without the fetcher's own 404
-            // output.
-            for line in run.stderr.lines().filter(|line| line.contains("404")) {
-                assert!(line.contains("is not uploaded yet"), "{context}: {line}");
-            }
+            // The wait is silent: a delayed install prints what a prompt one
+            // does, without the fetcher's own 404 output.
+            assert!(!run.stderr.contains("404"), "{context}: {}", run.stderr);
             assert!(
                 run.stderr.contains(&format!("installed screencomp {TAG}")),
                 "{context}: {}",
@@ -4329,11 +4321,6 @@ mod install_action {
     fn assert_stopped_without_waiting(run: &Install, context: &str) {
         assert!(!run.success, "{context}: {}", run.output());
         run.assert_nothing_installed();
-        assert!(
-            !run.stderr.contains("not uploaded yet"),
-            "{context}: {}",
-            run.stderr
-        );
         assert!(
             run.elapsed < Duration::from_secs(PUBLISH_WAIT_S - 1),
             "{context}: {:?}",

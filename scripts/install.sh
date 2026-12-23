@@ -191,14 +191,14 @@ download() {
 # fetch_asset <label> <url> <destination> <failure message>
 # A 404 means the release exists but release.yml has not uploaded this asset
 # yet: retry it with capped backoff until PUBLISH_DEADLINE, never sleeping past
-# it, then fail naming the version and the asset. The wait is reported once,
-# not per poll. Any other failure stops.
+# it, then fail naming the version and the asset. The wait itself is silent, so
+# a delayed install that succeeds prints no more than a prompt one. Any other
+# failure stops.
 fetch_asset() {
     _label="$1"
     _asset_url="$2"
     _dest="$3"
     _delay_ms="$RETRY_BASE_MS"
-    _reported=false
     while :; do
         _rc=0
         download "$_asset_url" "$_dest" || _rc=$?
@@ -211,12 +211,7 @@ fetch_asset() {
         [ "$_delay_ms" -le "$RETRY_CAP_MS" ] || _delay_ms="$RETRY_CAP_MS"
         _sleep_ms="$_delay_ms"
         [ "$_sleep_ms" -le $((_left * 1000)) ] || _sleep_ms=$((_left * 1000))
-        _delay="$(printf '%d.%03d' $((_sleep_ms / 1000)) $((_sleep_ms % 1000)))"
-        if [ "$_reported" = false ]; then
-            say "${_label} of release ${version} is not uploaded yet (HTTP 404); polling it for up to ${_left}s more: ${_asset_url}"
-            _reported=true
-        fi
-        sleep "$_delay"
+        sleep "$(printf '%d.%03d' $((_sleep_ms / 1000)) $((_sleep_ms % 1000)))"
         _delay_ms=$((_delay_ms * 2))
     done
 }
