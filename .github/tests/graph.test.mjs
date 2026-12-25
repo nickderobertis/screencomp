@@ -278,6 +278,12 @@ test('every budget is listed with the report its job uploads, and each way the l
     ['an unmeasured file with no reason', [], [counts, { file: pool.file, ids: pool.ids, unmeasured: ' ' }], /gives no reason/],
   ];
   for (const [name, edits, list, expected] of cases) assert.match(planted(edits, list), expected, name);
+  for (const [path, from, to] of [
+    ['nx.json', '"budgets-host": {\n      "cache": false', '"budgets-host": {\n      "cache": "no"'],
+    ['pool-maintenance/project.json', '"name": "pool-maintenance"', '"name": 1'],
+    [pool.file, 'budgets:\n', 'other:\n'],
+    [ci, '      - name: Bootstrap\n        run: just bootstrap', '      - run: [just, bootstrap]'],
+  ]) assert.throws(() => planted([[path, from, to]], budgetResults), new RegExp(`${path.replaceAll('.', '\\.')} does not have the shape`));
   assert.equal(planted([['pool-maintenance/project.json', '"command": "just _pool-maintenance-budgets"', `"command": "just _pool-maintenance-budgets", "cache": true, "outputs": ["{workspaceRoot}/${pool.report}"]`]], budgetResults), '', 'a cached target that names its report');
 });
 
