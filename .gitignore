@@ -2,6 +2,9 @@
 /target
 /dist
 
+# Budget reports the checks save for CI to upload
+/budget-reports/
+
 # Coverage / profiling
 *.profraw
 *.profdata

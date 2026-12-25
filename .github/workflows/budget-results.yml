@@ -1,0 +1,38 @@
+# Saves each main commit's budget figures, which are the merged pull request's, as
+# the history pull requests compare against. Apart from ci.yml, whose run on main
+# the next push cancels.
+name: Budget results
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Keyed by commit, so no push cancels or replaces another's run. The job's group
+# has its own name: sharing this one would make the run wait on itself.
+concurrency:
+  group: budget-results-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  budget-results:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    concurrency:
+      group: budget-report-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      # Full history: each saved base commit's ancestry is proved from the checkout.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: nickderobertis/onebudgetspec-github-action@v1
+        with:
+          token: ${{ github.token }}
+          collect-only: true
+          saved-results-artifacts: budget-check-results-*
