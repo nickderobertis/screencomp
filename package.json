@@ -8,7 +8,7 @@
     "browser-tests"
   ],
   "devDependencies": {
-    "@onebudgetspec/cli": "0.1.4",
+    "@onebudgetspec/cli": "0.4.3",
     "action-semantic-pull-request": "github:amannn/action-semantic-pull-request#v6",
     "nx": "23.1.1",
     "yaml": "2.9.0"
