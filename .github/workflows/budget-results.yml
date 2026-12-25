@@ -1,6 +1,9 @@
 # Saves each main commit's budget figures, which are the merged pull request's, as
 # the history pull requests compare against. Apart from ci.yml, whose run on main
 # the next push cancels.
+# Testing the handoff from the merged pull request here would cost a real merge and
+# its artifacts per change. Instead the action's own journeys prove the collection
+# and the saved history, and graph.test.mjs holds this wiring.
 name: Budget results
 
 on:

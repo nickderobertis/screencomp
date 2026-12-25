@@ -45,7 +45,6 @@ const target = value => object(value) && ['undefined', 'boolean'].includes(typeo
 const targets = value => value === undefined || (object(value) && Object.values(value).every(target));
 const step = value => object(value) && ['run', 'uses'].every(key => ['undefined', 'string'].includes(typeof value[key])) && (value.with === undefined || object(value.with));
 
-/** `value` when `valid`, else an error naming the file whose shape is wrong. */
 function shaped(path, value, valid) {
   if (!valid) throw new Error(`${path} does not have the shape the budget list is compared with`);
   return value;

@@ -125,6 +125,10 @@ jobs:
 
   # Collects what `check` measured and measures nothing itself; no merge waits for
   # it. budget-results.yml does the same for pushes to main.
+  # The handoff of uploaded reports exists only on GitHub, so testing it here would
+  # cost a live run per change. Instead the action's own journeys prove collection,
+  # missing and over-limit reports included; graph.test.mjs holds this wiring and
+  # budget.test.mjs the reports saved, a failed measurement's among them.
   budget-results:
     needs: check
     if: always() && github.event_name == 'pull_request'
