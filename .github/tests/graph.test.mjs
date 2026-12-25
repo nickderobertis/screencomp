@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { history, prEvent } from './history.mjs';
-import { evaluate, matrices, releaseTargets, resolveEvent, resolveFanout, resolveRun, root, sourceDigest, triggered, validateWorkflow, workflows } from '../workflow-graph.mjs';
+import { budgetResultProblems, budgetResults, wiringFiles } from '../budget-results.mjs';
+import { evaluate, interpolate, matrices, releaseTargets, resolveEvent, resolveFanout, resolveRun, root, sourceDigest, triggered, validateWorkflow, workflows } from '../workflow-graph.mjs';
 const required = ['action', 'action-download', 'check (macos-latest)', 'check (ubuntu-latest)', 'check (windows-latest)', 'llmlint', 'pr-title', 'workflows'];
 const classes = JSON.parse(readFileSync(join(root, '.github/event-classes.json'), 'utf8')).classes;
 test('actual workflow graph resolves every event/diff/ownership route and records lifecycle telemetry', () => {
@@ -244,4 +245,76 @@ test('workflow resolution rejects malformed strategy and Darwin environment decl
     const workflow = { on: { push: null }, jobs: { build: { 'runs-on': 'macos-15', ...patch } } };
     assert.throws(() => resolveRun('fixture.yml', scenario, { 'fixture.yml': workflow }), /invalid (strategy|environment|Darwin targets)/, JSON.stringify(patch));
   }
+});
+
+test('every budget is listed with the report its job uploads, and each way the list could fall behind fails', () => {
+  const files = wiringFiles();
+  assert.deepEqual(budgetResultProblems(files), []);
+  // `edits` are [path, from, to]; the edit must land, or the case would prove nothing.
+  const planted = (edits, list) => {
+    const changed = { ...files };
+    for (const [path, from, to] of edits) {
+      assert.ok(changed[path].includes(from), `${path} no longer holds ${from}`);
+      changed[path] = changed[path].replace(from, to);
+    }
+    return budgetResultProblems(changed, list).join('\n');
+  };
+  const [counts, pool] = budgetResults;
+  const ci = '.github/workflows/ci.yml';
+  const upload = files[ci].match(/ {6}- name: Upload the budget reports\n(?: {8}.*\n)+/)[0];
+  const cases = [
+    ['a budgets file missing from the list', [], [counts], /pool-maintenance\/budgets\.yaml has 0 entries/],
+    ['a budget missing from the list', [[pool.file, 'budgets:\n', 'budgets:\n  - id: planted\n']], budgetResults, /holds planted, which is not listed/],
+    ['a listed budget that is gone', [[pool.file, pool.ids[0], 'renamed']], budgetResults, /does not hold screencomp-pool-maintenance-seconds/],
+    ['an unlisted measuring target', [['tools/demo/project.json', '"targets": {', '"targets": { "budgets": { "command": "just _planted" },']], budgetResults, /demo:budgets measures budgets and is not listed/],
+    ['a recipe that saves no report', [['justfile', ` ${pool.saves.text}`, '']], budgetResults, /justfile does not save budget-reports\/pool-maintenance\.json/],
+    ['a script that saves no report', [[counts.saves.in, `, ${counts.saves.text}`, '']], budgetResults, /run-budgets\.mjs does not save budget-reports\/github-workflows\.json/],
+    ['a cached target whose outputs omit the report', [['pool-maintenance/project.json', '"command": "just _pool-maintenance-budgets"', '"command": "just _pool-maintenance-budgets", "cache": true']], budgetResults, /Nx caches pool-maintenance:budgets-host, whose outputs do not name/],
+    ['a target the default caches', [['nx.json', '"budgets-host": {\n      "cache": false', '"budgets-host": {\n      "cache": true']], budgetResults, /Nx caches pool-maintenance:budgets-host/],
+    ['a gate that no longer selects the target', [['justfile', 'release-check budgets', 'release-check']], budgetResults, /'just check "\$TIER"' does not select budgets/],
+    ['a missing upload', [[ci, upload, '']], budgetResults, /does not upload budget-reports\/github-workflows\.json[\s\S]*does not upload budget-reports\/pool-maintenance\.json/],
+    ['an upload skipped after a failure', [[ci, "if: always() && matrix.os == 'ubuntu-latest'", "if: matrix.os == 'ubuntu-latest'"]], budgetResults, /after a failure, job check uploads \S+ from \[\]/],
+    ['a second system uploading', [[ci, "if: always() && matrix.os == 'ubuntu-latest'", 'if: always()']], budgetResults, /from \[ubuntu-latest,windows-latest\]/],
+    ['an unmeasured file with no reason', [], [counts, { file: pool.file, ids: pool.ids, unmeasured: ' ' }], /gives no reason/],
+  ];
+  for (const [name, edits, list, expected] of cases) assert.match(planted(edits, list), expected, name);
+  for (const [path, from, to] of [
+    ['nx.json', '"budgets-host": {\n      "cache": false', '"budgets-host": {\n      "cache": "no"'],
+    ['pool-maintenance/project.json', '"name": "pool-maintenance"', '"name": 1'],
+    [pool.file, 'budgets:\n', 'other:\n'],
+    [ci, '      - name: Bootstrap\n        run: just bootstrap', '      - run: [just, bootstrap]'],
+  ]) assert.throws(() => planted([[path, from, to]], budgetResults), new RegExp(`${path.replaceAll('.', '\\.')} does not have the shape`));
+  assert.equal(planted([['pool-maintenance/project.json', '"command": "just _pool-maintenance-budgets"', `"command": "just _pool-maintenance-budgets", "cache": true, "outputs": ["{workspaceRoot}/${pool.report}"]`]], budgetResults), '', 'a cached target that names its report');
+});
+
+test('budget-results collects on every pull request and main push, alone in its group, and no required check waits for it', () => {
+  const graph = workflows();
+  const onPull = graph['ci.yml'].jobs['budget-results']; const onPush = graph['budget-results.yml'].jobs['budget-results'];
+  for (const job of [onPull, onPush]) {
+    assert.deepEqual(job.permissions, { contents: 'read', actions: 'read', 'pull-requests': 'write' });
+    assert.equal(job.concurrency['cancel-in-progress'], false);
+    assert.deepEqual(job.steps, [
+      { uses: 'actions/checkout@v4', with: { 'fetch-depth': 0 } },
+      { uses: 'nickderobertis/onebudgetspec-github-action@v1', with: { token: '${{ github.token }}', 'collect-only': true, 'saved-results-artifacts': 'budget-check-results-*' } },
+    ]);
+  }
+  const measuring = [...new Set(budgetResults.filter(entry => entry.job).map(entry => entry.job))];
+  assert.deepEqual([onPull.needs].flat(), measuring, 'it must wait for every job whose upload it reads');
+
+  for (const action of ['opened', 'synchronize', 'reopened']) assert.ok(triggered(graph['ci.yml'], { eventName: 'pull_request', event: prEvent({ fork: false, branch: 'fix/any', action, base: 'a', head: 'b' }), paths: ['README.md'] }), action);
+  for (const result of ['success', 'failure', 'cancelled', 'skipped']) {
+    assert.equal(evaluate(onPull.if, { github: { event_name: 'pull_request' } }, [result]), true, result);
+    assert.equal(evaluate(onPull.if, { github: { event_name: 'push' } }, [result]), false, 'a push is budget-results.yml\'s');
+  }
+
+  const push = graph['budget-results.yml'];
+  assert.deepEqual(push.on, { push: { branches: ['main'] } });
+  assert.deepEqual(Object.keys(push.jobs), ['budget-results']);
+  assert.equal(onPush.needs, undefined); assert.equal(onPush.if, undefined);
+  assert.equal(push.concurrency['cancel-in-progress'], false);
+  const groups = ['a'.repeat(40), 'b'.repeat(40)].flatMap(sha => [push, onPush].map(level => interpolate(level.concurrency.group, { github: { sha, ref: 'refs/heads/main' } })));
+  assert.equal(new Set(groups).size, 4, `two pushes, two groups each: ${groups}`);
+
+  assert.ok(!required.includes('budget-results'));
+  for (const [file, workflow] of Object.entries(graph)) for (const [id, job] of Object.entries(workflow.jobs)) assert.ok(![job.needs ?? []].flat().includes('budget-results'), `${file}:${id} waits for budget-results`);
 });

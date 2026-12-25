@@ -85,12 +85,12 @@ test("release packaging contract participants select the owning production journ
   for (const file of ["action.yml", ".github/workflows/release.yml", "scripts/tests/release-artifact.test.mjs"]) assert.ok(affectedBy([file]).includes("release-packaging"), file);
 });
 
-test("the pool-maintenance project's own files select only it", () => {
-  for (const file of ["pool-maintenance/measure.sh", "pool-maintenance/budgets.yaml"]) {
-    assert.deepEqual(affectedBy([file]), ["pool-maintenance"], file);
-  }
+test("the pool-maintenance project's own files select only it and the checks that read them", () => {
+  assert.deepEqual(affectedBy(["pool-maintenance/measure.sh"]), ["pool-maintenance"]);
+  // github-workflows compares its list of budgets with every budgets file and target.
+  assert.deepEqual(affectedBy(["pool-maintenance/budgets.yaml"]), ["github-workflows", "pool-maintenance"]);
   // Every project.json is an input of the graph's own tests.
-  assert.deepEqual(affectedBy(["pool-maintenance/project.json"]), ["pool-maintenance", "workspace"]);
+  assert.deepEqual(affectedBy(["pool-maintenance/project.json"]), ["github-workflows", "pool-maintenance", "workspace"]);
 });
 
 /** The targets `just check` runs, read from the recipe's run-many line. */

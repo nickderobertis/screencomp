@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync, mkdtempSync, copyFileSync, symlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync, mkdtempSync, copyFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
@@ -59,7 +59,7 @@ test('standalone budget output reports recorded measurements and rejects telemet
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('production budget runner propagates within, exceeded and measurement-error verdicts', () => {
+test('production budget runner propagates and saves within, exceeded and measurement-error verdicts', () => {
   const dir = mkdtempSync(join(tmpdir(), 'screencomp-budget-runner-'));
   try {
     mkdirSync(join(dir, '.github'));
@@ -74,11 +74,13 @@ test('production budget runner propagates within, exceeded and measurement-error
     const run = () => spawnSync(process.execPath, ['.github/run-budgets.mjs'], { cwd: dir, env, encoding: 'utf8' });
     const row = { workflow: 'ci.yml', job: 'mac', displayName: 'mac', runner: 'macos-15', event: 'pull_request', head: 'fixture', enabled: true, macos: true, matrix: {}, targets: [], needs: [], tag: null };
     const telemetry = count => ({ schemaVersion: 1, sourceDigest: digest, releaseTargets: ['aarch64-apple-darwin'], jobsPerRun: count, runsPerChange: count, scenarios: [{ id: 'fixture', runs: [{ workflow: 'ci.yml', rows: Array.from({ length: count }, () => row) }] }], lifecycles: [{ id: 'fixture', events: [], spendingRuns: Array.from({ length: count }, () => ({ workflow: 'ci.yml', event: 'pull_request', scenario: 'fixture', jobs: [row] })) }] });
+    const saved = () => JSON.parse(readFileSync(join(dir, 'budget-reports/github-workflows.json'), 'utf8')).results.map(r => [r.id, r.verdict]);
+    const both = verdict => [['screencomp-macos-jobs-per-run', verdict], ['screencomp-macos-runs-per-change', verdict]];
     writeFileSync(path, JSON.stringify(telemetry(0)));
-    const within = run(); assert.equal(within.status, 0, within.stderr); assert.match(within.stdout, /jobs-per-run: within/); assert.match(within.stdout, /runs-per-change: within/);
+    const within = run(); assert.equal(within.status, 0, within.stderr); assert.match(within.stdout, /jobs-per-run: within/); assert.match(within.stdout, /runs-per-change: within/); assert.deepEqual(saved(), both('within'));
     writeFileSync(path, JSON.stringify(telemetry(3)));
-    const exceeded = run(); assert.notEqual(exceeded.status, 0, exceeded.stdout); assert.match(exceeded.stdout, /jobs-per-run: over/); assert.match(exceeded.stdout, /runs-per-change: over/);
+    const exceeded = run(); assert.notEqual(exceeded.status, 0, exceeded.stdout); assert.match(exceeded.stdout, /jobs-per-run: over/); assert.match(exceeded.stdout, /runs-per-change: over/); assert.deepEqual(saved(), both('over'));
     rmSync(path);
-    const error = run(); assert.notEqual(error.status, 0, error.stdout); assert.match(error.stdout, /error/); assert.match(error.stderr, /ENOENT|measurement/i);
+    const error = run(); assert.notEqual(error.status, 0, error.stdout); assert.match(error.stdout, /error/); assert.match(error.stderr, /ENOENT|measurement/i); assert.deepEqual(saved(), both('error'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

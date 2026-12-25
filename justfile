@@ -690,7 +690,7 @@ _github-workflows-budgets: _github-workflows-install
 # this host. Pool hosts are Linux, and the measurement relies on GNU find/touch.
 [linux]
 _pool-maintenance-budgets:
-    ./node_modules/.bin/onebudgetspec check pool-maintenance/budgets.yaml --label host
+    ./node_modules/.bin/onebudgetspec check pool-maintenance/budgets.yaml --save-results budget-reports/pool-maintenance.json
 
 [macos]
 [windows]

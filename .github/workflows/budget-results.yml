@@ -1,0 +1,41 @@
+# Saves each main commit's budget figures, which are the merged pull request's, as
+# the history pull requests compare against. Apart from ci.yml, whose run on main
+# the next push cancels.
+# Testing the handoff from the merged pull request here would cost a real merge and
+# its artifacts per change. Instead the action's own journeys prove the collection
+# and the saved history, and graph.test.mjs holds this wiring.
+name: Budget results
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Keyed by commit, so no push cancels or replaces another's run. The job's group
+# has its own name: sharing this one would make the run wait on itself.
+concurrency:
+  group: budget-results-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  budget-results:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write # llmlint: ignore[least_privilege_grants] The action documents this one grant for its collecting job on pull requests and base pushes alike; graph.test.mjs holds both copies of the job to it, so they cannot drift.
+    concurrency:
+      group: budget-report-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      # Full history: each saved base commit's ancestry is proved from the checkout.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: nickderobertis/onebudgetspec-github-action@v1
+        with:
+          token: ${{ github.token }}
+          collect-only: true
+          saved-results-artifacts: budget-check-results-*

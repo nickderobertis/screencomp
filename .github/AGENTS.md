@@ -7,6 +7,11 @@
 - `.github/package.json` + `.github/bun.lock` are a private tooling package,
   separate from the root workspace. `github-workflows:test` records ignored
   telemetry without caching; budgets reject it after policy/graph sources change.
+- `budget-results.mjs` lists every budgets file with the report its job uploads, or
+  why CI does not measure it; `graph.test.mjs` compares that with the tree, so a new
+  budget or budgets file needs its entry there. Only Linux uploads: a budget's
+  history follows one system. Never make `budget-results` a required check, and keep
+  main's in its own workflow, because the next push cancels `ci.yml`'s run.
 - Pin actions to a stable major or a commit SHA. Default `permissions` to
   `contents: read`; grant a write scope only on the job that needs it (the binary
   upload job gets `contents: write`, the image push job `packages: write`).

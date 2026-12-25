@@ -113,6 +113,44 @@ jobs:
         env:
           HOST_BUDGETS: ${{ steps.tier.outputs.host-budgets }}
         run: just budgets-host "$HOST_BUDGETS"
+      # Linux alone uploads: each budget's history follows one system. The affected
+      # tier may select no budget, which leaves nothing to upload.
+      - name: Upload the budget reports
+        if: always() && matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: budget-check-results-check
+          path: budget-reports/
+          if-no-files-found: ignore
+
+  # Collects what `check` measured and measures nothing itself; no merge waits for
+  # it. budget-results.yml does the same for pushes to main.
+  # The handoff of uploaded reports exists only on GitHub, so testing it here would
+  # cost a live run per change. Instead the action's own journeys prove collection,
+  # missing and over-limit reports included; graph.test.mjs holds this wiring and
+  # budget.test.mjs the reports saved, a failed measurement's among them.
+  budget-results:
+    needs: check
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    # One comment writer per pull request.
+    concurrency:
+      group: budget-report-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      # Full history: each saved base commit's ancestry is proved from the checkout.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: nickderobertis/onebudgetspec-github-action@v1
+        with:
+          token: ${{ github.token }}
+          collect-only: true
+          saved-results-artifacts: budget-check-results-*
 
   check-macos:
     needs: policy

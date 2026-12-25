@@ -78,6 +78,9 @@ test("every fixed context is reported on every pull request, unconditionally", (
   assert.equal(check.strategy["fail-fast"], false);
 });
 
+/** The Linux leg's upload of its budget reports, whose condition .github/tests/graph.test.mjs holds. */
+const budgetUpload = (steps) => steps.find((step) => step.with?.name === "budget-check-results-check");
+
 test("the check jobs run the tier ci-tier.mjs selects, so a red sweep fails them", () => {
   const steps = workflows["ci.yml"].jobs.check.steps;
   assert.equal(steps[0].with?.["fetch-depth"], 0, "the merge base needs full history");
@@ -92,7 +95,7 @@ test("the check jobs run the tier ci-tier.mjs selects, so a red sweep fails them
   assert.ok(hostBudgets > gate, "the host budgets run after the gate");
   assert.equal(steps[hostBudgets].run, 'just budgets-host "$HOST_BUDGETS"');
   assert.equal(steps[hostBudgets].env.HOST_BUDGETS, "${{ steps.tier.outputs.host-budgets }}");
-  for (const step of steps) {
+  for (const step of steps.filter((step) => step !== budgetUpload(steps))) {
     assert.equal(step.if, undefined, `${step.name ?? step.uses}: conditional`);
     assert.ok(!step["continue-on-error"], `${step.name ?? step.uses}: continue-on-error`);
   }
@@ -252,7 +255,7 @@ test("the credential check fails fast without OPENAI_API_KEY or when codex rejec
 
 test("the conditional Mac proof retains exactly the old check assertions", () => {
   const jobs = workflows["ci.yml"].jobs;
-  assert.deepEqual(jobs["check-macos"].steps, jobs.check.steps);
+  assert.deepEqual(jobs["check-macos"].steps, jobs.check.steps.filter((step) => step !== budgetUpload(jobs.check.steps)));
   assert.equal(jobs["check-macos"]["runs-on"], "macos-latest");
   assert.ok(jobs.policy.steps.some(s => s.run?.includes("node .github/macos-policy.mjs classify --event")));
 });

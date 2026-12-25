@@ -12,7 +12,11 @@
       "{workspaceRoot}/.github/**/*",
       "{workspaceRoot}/scripts/install.sh",
       "{workspaceRoot}/scripts/release-artifact.mjs",
-      "{workspaceRoot}/tools/workspace/ci-tier.mjs"
+      "{workspaceRoot}/tools/workspace/ci-tier.mjs",
+      "{workspaceRoot}/justfile",
+      "{workspaceRoot}/nx.json",
+      "{workspaceRoot}/**/budgets.yaml",
+      "{workspaceRoot}/**/project.json"
     ]
   },
   "targets": {
