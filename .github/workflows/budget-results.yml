@@ -25,7 +25,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-      pull-requests: write
+      pull-requests: write # llmlint: ignore[least_privilege_grants] The action documents this one grant for its collecting job on pull requests and base pushes alike; graph.test.mjs holds both copies of the job to it, so they cannot drift.
     concurrency:
       group: budget-report-${{ github.sha }}
       cancel-in-progress: false
