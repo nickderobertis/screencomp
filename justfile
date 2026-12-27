@@ -20,6 +20,9 @@ lefthook_version := "2.1.9"
 # Pinned linters for workflow + Dockerfile checks (fetched on demand).
 actionlint_version := "1.7.7"
 hadolint_version := "2.12.0"
+# Oldest cargo-binstall bootstrap accepts: tests/actions.rs passes it
+# `--allow-insecure-http`, which arrived in this release.
+cargo_binstall_min_version := "1.22.0"
 # Pinned tools for the informational performance suite (`bench*`, `profile`).
 # Installed on demand by `just bench-tools`; never part of the quality gate.
 hyperfine_version := "1.20.0"
@@ -509,7 +512,7 @@ _workspace-test:
 # latest releases (e.g. cargo-nextest) carry an MSRV newer than what this repo
 # pins — so a `cargo install` fallback fails on a clean machine. cargo-binstall
 # fetches prebuilt release binaries, which is both faster and toolchain-agnostic;
-# bootstrap installs it first if it is absent so the path works from scratch.
+# bootstrap installs it first if it is absent or too old for the action suite.
 _ensure-tools:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -518,11 +521,26 @@ _ensure-tools:
     for t in cargo-nextest cargo-llvm-cov cargo-deny cargo-machete; do
         command -v "$t" >/dev/null 2>&1 || missing+=("$t")
     done
+    binstall_supported() {
+        local have min i
+        [[ "$(cargo-binstall -V 2>/dev/null || true)" =~ ([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
+        have=("${BASH_REMATCH[@]:1}")
+        IFS=. read -ra min <<<"{{cargo_binstall_min_version}}"
+        for i in 0 1 2; do
+            [ "${have[i]}" -eq "${min[i]}" ] || { [ "${have[i]}" -gt "${min[i]}" ]; return; }
+        done
+    }
     # Installed even when no tool is missing: the action suite drives the real binary.
-    if ! command -v cargo-binstall >/dev/null 2>&1; then
+    if ! binstall_supported; then
         echo "installing cargo-binstall (prebuilt-binary installer)"
         bash scripts/install-cargo-binstall.sh
-        export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+        cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+        # Appended, so an old copy that wins on the contributor's own PATH wins here too.
+        export PATH="$PATH:$cargo_bin"
+        if winner="$(command -v cargo-binstall)" && ! binstall_supported; then
+            echo "$winner is older than cargo-binstall {{cargo_binstall_min_version}} and comes before $cargo_bin on PATH. ACTION: remove $winner or put $cargo_bin first on PATH, then rerun 'just bootstrap'" >&2
+            exit 1
+        fi
     fi
     if [ "${#missing[@]}" -eq 0 ]; then
         exit 0

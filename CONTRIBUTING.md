@@ -41,10 +41,13 @@ Prefer to wire things by hand? The equivalent manual steps:
 3. Install [Node.js](https://nodejs.org) 22 or newer; the Nx project graph runs
    on it.
 4. Install developer tooling and git hooks: `just bootstrap`.
-   - Installs `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny`, `cargo-machete`
-     (via `cargo-binstall` when present, else `cargo install --locked`), the
-     pinned `lefthook` binary and the hooks, and the locked Nx install (bun at
-     `package.json`'s `packageManager` pin, from `bun.lock`).
+   - Installs `cargo-binstall`, replacing a copy older than the `justfile`'s
+     `cargo_binstall_min_version`, and uses it to install any missing
+     `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny` and `cargo-machete`. If an
+     older `cargo-binstall` still comes first on your `PATH`, it stops and names
+     that file: remove it, then rerun.
+   - Installs the pinned `lefthook` binary and the hooks, and the locked Nx
+     install (bun at `package.json`'s `packageManager` pin, from `bun.lock`).
 5. Verify everything: `just check all` (the same gate CI runs; `just check`
    alone runs only the projects your branch can reach; `just full-check` is a
    kept alias).

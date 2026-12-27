@@ -2982,6 +2982,43 @@ fn the_in_container_capture_script_needs_no_root() {
     }
 }
 
+/// The oldest cargo-binstall the `justfile` accepts.
+fn min_binstall_version() -> String {
+    let output = command("just")
+        .args(["--evaluate", "cargo_binstall_min_version"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// Why these tests cannot use `binstall`, or `Ok` when they can.
+fn check_binstall(binstall: &Path) -> Result<(), String> {
+    let numbers = |version: &str| -> Option<Vec<u64>> {
+        let parts = version.trim().split('.').map(|part| part.parse().ok());
+        parts.collect()
+    };
+    let output = command(binstall)
+        .arg("-V")
+        .output()
+        .map_err(|error| format!("cannot run cargo-binstall: {error}; run 'just bootstrap'"))?;
+    let have = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let min = min_binstall_version();
+    if numbers(&have).is_some_and(|have| have >= numbers(&min).unwrap()) {
+        return Ok(());
+    }
+    Err(format!(
+        "cargo-binstall on PATH reports version '{have}', but these tests need {min} or newer; run 'just bootstrap'"
+    ))
+}
+
+fn require_binstall() {
+    if let Err(problem) = check_binstall(Path::new("cargo-binstall")) {
+        panic!("{problem}");
+    }
+}
+
 /// Drives `scripts/binstall.sh` and the real cargo-binstall under Git Bash, where
 /// signals do not reach native processes and the watchdog needs `taskkill`.
 #[cfg(windows)]
@@ -2995,7 +3032,7 @@ mod binstall_on_windows {
 
     use tempfile::TempDir;
 
-    use super::command;
+    use super::{command, require_binstall};
 
     /// Explicit because `bash` alone resolves to System32's WSL launcher.
     const GIT_BASH: &str = r"C:\Program Files\Git\bin\bash.exe";
@@ -3101,6 +3138,7 @@ mod binstall_on_windows {
     }
 
     fn binstall(reply: Reply, recovers: bool, attempt_timeout: &str) -> Run {
+        require_binstall();
         let work = TempDir::new().unwrap();
         let manifest = work.path().join("crate");
         std::fs::create_dir_all(manifest.join("src")).unwrap();
@@ -3168,6 +3206,7 @@ mod binstall_on_windows {
 
     /// The real `cargo-binstall.exe`, zipped as its release asset is.
     fn binstall_zip(dir: &Path) -> Vec<u8> {
+        require_binstall();
         let found = command("where").arg("cargo-binstall").output().unwrap();
         assert!(found.status.success(), "cargo-binstall is not on PATH");
         let text = String::from_utf8_lossy(&found.stdout).into_owned();
@@ -5235,6 +5274,7 @@ exec tar -xf "$(unix "$2")" -C "$(unix "$4")"
     /// root exactly as the workflows and recipes invoke them.
     mod repo_tooling {
         use super::*;
+        use crate::{check_binstall, min_binstall_version, require_binstall};
 
         const TOOL_PATH: &str = "/tool.tar.gz";
 
@@ -5555,11 +5595,7 @@ exec tar -xf "$(unix "$2")" -C "$(unix "$4")"
         /// Runs `scripts/binstall.sh` over the real cargo-binstall, as the recipes
         /// do, resolving a crate whose only package URL is the local server.
         fn binstall(case: BinstallCase, healthy_after: Option<usize>) -> BinstallRun {
-            let present = command("cargo-binstall").arg("-V").output();
-            assert!(
-                present.is_ok_and(|output| output.status.success()),
-                "cargo-binstall is not on PATH; ACTION: run 'just bootstrap'"
-            );
+            require_binstall();
             let work = TempDir::new().unwrap();
             let manifest = work.path().join("crate");
             std::fs::create_dir_all(manifest.join("src")).unwrap();
@@ -6149,15 +6185,16 @@ exec tar -xf "$(unix "$2")" -C "$(unix "$4")"
             }
         }
 
-        /// `Provisioning`'s PATH plus a `cargo-binstall` logging its arguments
-        /// and exiting `code`, and stubs for `extra` tools.
+        /// `Provisioning`'s PATH plus a supported `cargo-binstall` logging each
+        /// install's arguments and exiting `code`, and stubs for `extra` tools.
         fn with_binstall_stub(setup: &Provisioning, code: u8, extra: &[&str]) -> PathBuf {
             let log = setup.work.path().join("binstall-args");
             let stub = setup.bin.join("cargo-binstall");
             std::fs::write(
                 &stub,
                 format!(
-                    "#!/bin/sh\necho \"$*\" >>'{}'\nexit {code}\n",
+                    "#!/bin/sh\n[ \"$1\" = -V ] && echo '{}' && exit\necho \"$*\" >>'{}'\nexit {code}\n",
+                    min_binstall_version(),
                     path_str(&log)
                 ),
             )
@@ -6920,6 +6957,7 @@ exec tar -xf "$(unix "$2")" -C "$(unix "$4")"
             static ASSET: OnceLock<Vec<u8>> = OnceLock::new();
             ASSET
                 .get_or_init(|| {
+                    require_binstall();
                     let dir = TempDir::new().unwrap();
                     let real = command_path("cargo-binstall");
                     std::fs::copy(real, dir.path().join("cargo-binstall")).unwrap();
@@ -6990,6 +7028,25 @@ exec tar -xf "$(unix "$2")" -C "$(unix "$4")"
 
         /// Runs the real `just _ensure-tools` where only cargo-binstall is absent.
         fn ensure_tools(replies: Vec<Reply>) -> Bootstrap {
+            ensure_tools_over(replies, None)
+        }
+
+        /// A `cargo-binstall` that only reports `version`.
+        fn write_binstall_reporting(path: &Path, version: &str) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("#!/bin/sh\necho {version}\n")).unwrap();
+            make_executable(path);
+        }
+
+        /// The directories searched, in order, on a machine with cargo's own on PATH.
+        fn contributor_path(work: &Path) -> String {
+            let work = path_str(work);
+            format!("{work}/tools:{work}/cargo-home/bin:/usr/bin:/bin")
+        }
+
+        /// `ensure_tools` where `installed`, a directory under the work directory and
+        /// a version, is already there and cargo's bin directory is on PATH.
+        fn ensure_tools_over(replies: Vec<Reply>, installed: Option<(&str, &str)>) -> Bootstrap {
             let (url, hits) = start_asset_server(replies, binstall_asset());
             let just = command_path("just");
             let work = TempDir::new().unwrap();
@@ -7006,10 +7063,16 @@ exec tar -xf "$(unix "$2")" -C "$(unix "$4")"
                 std::fs::write(&stub, "#!/bin/sh\n").unwrap();
                 make_executable(&stub);
             }
+            let path = if let Some((dir, version)) = installed {
+                write_binstall_reporting(&work.path().join(dir).join("cargo-binstall"), version);
+                contributor_path(work.path())
+            } else {
+                format!("{}:/usr/bin:/bin", path_str(&bin))
+            };
             let mut cmd = command("just");
             cmd.arg("_ensure-tools")
                 .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .env("PATH", format!("{}:/usr/bin:/bin", path_str(&bin)))
+                .env("PATH", path)
                 .env("CARGO_HOME", work.path().join("cargo-home"))
                 .env("HOME", work.path())
                 .env("SCREENCOMP_BINSTALL_RELEASE_URL", &url);
@@ -7081,6 +7144,63 @@ exec tar -xf "$(unix "$2")" -C "$(unix "$4")"
                 run.output
             );
             assert!(!run.installed_binstall().exists());
+        }
+
+        #[test]
+        fn ensure_tools_replaces_an_older_cargo_binstall() {
+            // As text or as a decimal, 1.9 would sort above 1.22.
+            for old in ["1.9.0", "1.21.9", "0.99.99"] {
+                let run = ensure_tools_over(vec![Reply::Valid], Some(("cargo-home/bin", old)));
+                assert!(run.success, "{old}: {}", run.output);
+                assert_eq!(run.hits.len(), 1, "{old}: {}", run.output);
+                let found = command("bash")
+                    .args(["-c", "command -v cargo-binstall"])
+                    .env("PATH", contributor_path(run.work.path()))
+                    .output()
+                    .unwrap();
+                let found = PathBuf::from(String::from_utf8_lossy(&found.stdout).trim());
+                assert_eq!(found, run.installed_binstall(), "{old}: {}", run.output);
+                assert_eq!(check_binstall(&found), Ok(()), "{old}: {}", run.output);
+            }
+        }
+
+        #[test]
+        fn ensure_tools_leaves_a_supported_cargo_binstall_alone() {
+            for version in [&min_binstall_version(), "1.22.1", "1.100.0", "2.0.0"] {
+                let run = ensure_tools_over(vec![Reply::Valid], Some(("cargo-home/bin", version)));
+                assert!(run.success, "{version}: {}", run.output);
+                assert_eq!(run.hits.len(), 0, "{version}: {}", run.output);
+                let kept = command(run.installed_binstall()).output().unwrap();
+                assert_eq!(String::from_utf8_lossy(&kept.stdout).trim(), version);
+            }
+        }
+
+        #[test]
+        fn ensure_tools_names_an_older_cargo_binstall_that_still_comes_first() {
+            let run = ensure_tools_over(vec![Reply::Valid], Some(("tools", "1.9.0")));
+            assert!(!run.success, "{}", run.output);
+            assert_eq!(check_binstall(&run.installed_binstall()), Ok(()));
+            let winner = path_str(&run.work.path().join("tools/cargo-binstall"));
+            assert!(
+                run.output.contains(&format!("{winner} is older than"))
+                    && run.output.contains("ACTION: remove"),
+                "{}",
+                run.output
+            );
+        }
+
+        #[test]
+        fn an_unsupported_cargo_binstall_sends_the_contributor_to_bootstrap() {
+            let work = TempDir::new().unwrap();
+            let stub = work.path().join("cargo-binstall");
+            let missing = check_binstall(&stub).unwrap_err();
+            assert!(missing.contains("run 'just bootstrap'"), "{missing}");
+            write_binstall_reporting(&stub, "1.9.0");
+            let old = check_binstall(&stub).unwrap_err();
+            assert!(
+                old.contains("'1.9.0'") && old.contains("run 'just bootstrap'"),
+                "{old}"
+            );
         }
 
         /// Runs `scripts/install-rustup.sh` as `setup.sh` does. The served
